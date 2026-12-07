@@ -80,6 +80,12 @@ public:
     EFlags                 flags;
     std::string            name;
     float                  rate { 5.0f };
+    std::array<float, 2>   size { 256.0f, 256.0f };
+    float                  alphathreshold { 0.1f };
+    std::array<float, 3>   randomoffsetmin { 0.0f, 0.0f, 0.0f };
+    std::array<float, 3>   randomoffsetmax { 0.0f, 0.0f, 0.0f };
+    bool                   inheritcolor { true };
+    std::vector<std::array<float, 6>> layer_samples;
 };
 
 class ParticleChild;

@@ -1484,6 +1484,52 @@ WPParticleParser::genParticleOperatorOp(const nlohmann::json&                   
                     ApplySurfaceCollisionResponse(p, normal, bounce, friction, behavior);
                 }
             };
+        } else if (name == "collisionmodel") {
+            std::array<float, 3> origin { 0.0f, 0.0f, 0.0f };
+            std::array<float, 3> angles { 0.0f, 0.0f, 0.0f };
+            float                radius { 50.0f };
+            float                height { 100.0f };
+            float                bounce { 0.5f };
+            float                friction { 0.0f };
+            int32_t              cp { -1 };
+            GET_JSON_NAME_VALUE_NOWARN(wpj, "origin", origin);
+            GET_JSON_NAME_VALUE_NOWARN(wpj, "angles", angles);
+            GET_JSON_NAME_VALUE_NOWARN(wpj, "radius", radius);
+            GET_JSON_NAME_VALUE_NOWARN(wpj, "height", height);
+            GET_JSON_NAME_VALUE_NOWARN(wpj, "bounce", bounce);
+            GET_JSON_NAME_VALUE_NOWARN(wpj, "friction", friction);
+            GET_JSON_NAME_VALUE_NOWARN(wpj, "controlpoint", cp);
+            const double kDegToRad = std::numbers::pi / 180.0;
+            const Eigen::Matrix3d rot =
+                (Eigen::AngleAxisd(angles[2] * kDegToRad, Vector3d::UnitZ()) *
+                 Eigen::AngleAxisd(angles[1] * kDegToRad, Vector3d::UnitY()) *
+                 Eigen::AngleAxisd(angles[0] * kDegToRad, Vector3d::UnitX()))
+                    .toRotationMatrix();
+            const Vector3d          axis     = rot * Vector3d::UnitY();
+            const double            r        = std::max(0.0, static_cast<double>(radius));
+            const double            half_len = std::max(0.0, (static_cast<double>(height) - 2.0 * r) * 0.5);
+            const CollisionBehavior behavior = ParseCollisionBehavior(wpj);
+            return [=](const ParticleInfo& info) {
+                if (r <= 0.0) return;
+                Vector3d center = Vector3f { origin.data() }.cast<double>();
+                if (cp >= 0 && static_cast<usize>(cp) < info.controlpoints.size()) {
+                    center += info.controlpoints[static_cast<usize>(cp)].offset;
+                }
+                for (auto& p : info.particles) {
+                    const Vector3d pos     = PM::GetPos(p).cast<double>();
+                    const Vector3d rel     = pos - center;
+                    const double   proj    = std::clamp(rel.dot(axis), -half_len, half_len);
+                    const Vector3d closest = center + axis * proj;
+                    const Vector3d diff    = pos - closest;
+                    const double   dist    = diff.norm();
+                    if (dist >= r) continue;
+                    const Vector3d normal = dist > kControlPointForceMinDistance
+                                                ? Vector3d(diff / dist)
+                                                : Vector3d(Vector3d::UnitX());
+                    PM::MoveTo(p, closest + normal * r);
+                    ApplySurfaceCollisionResponse(p, normal, bounce, friction, behavior);
+                }
+            };
         } else if (name == "maintaindistancebetweencontrolpoints") {
             int32_t cp_start { 0 };
             int32_t cp_end { 1 };
@@ -1665,6 +1711,27 @@ ParticleEmittOp WPParticleParser::genParticleEmittOp(const wpscene::Emitter& wpe
         sphere.maxSpeed      = wpe.speedmax;
         sphere.sort          = sort;
         return ParticleSphereEmitterArgs::MakeEmittOp(sphere);
+    } else if (wpe.name == "layerimage") {
+        ParticleLayerImageEmitterArgs layer;
+        layer.emitSpeed       = wpe.rate;
+        layer.directions      = wpe.directions;
+        layer.size            = wpe.size;
+        layer.origin          = wpe.origin;
+        layer.randomOffsetMin = wpe.randomoffsetmin;
+        layer.randomOffsetMax = wpe.randomoffsetmax;
+        layer.alphaThreshold  = wpe.alphathreshold;
+        layer.controlpoint    = wpe.controlpoint;
+        layer.one_per_frame   = wpe.flags[wpscene::Emitter::FlagEnum::one_per_frame];
+        layer.instantaneous   = wpe.instantaneous;
+        layer.minSpeed        = wpe.speedmin;
+        layer.maxSpeed        = wpe.speedmax;
+        layer.inheritColor    = wpe.inheritcolor;
+        layer.sort            = sort;
+        layer.samples.reserve(wpe.layer_samples.size());
+        for (const auto& s : wpe.layer_samples) {
+            layer.samples.push_back({ { s[0], s[1] }, { s[2], s[3], s[4] }, s[5] });
+        }
+        return ParticleLayerImageEmitterArgs::MakeEmittOp(std::move(layer));
     } else
         return [](std::vector<Particle>&, std::vector<ParticleInitOp>&,
                   std::span<const ParticleControlpoint>, uint32_t, double, const Particle*) {
