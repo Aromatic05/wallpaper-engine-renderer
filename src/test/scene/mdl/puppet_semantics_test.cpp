@@ -184,10 +184,104 @@ void TestMDLV21CentroidAndAnimationInheritance() {
     Require(Near(mdl.puppet->bones[1].file_world_bind.translation().x(), 0.0f),
             "unset MDLE payload must remain observational only");
 }
+
+void TestBonePhysicsAndInteractiveWarp() {
+    // 1) Translation spring with gravity + max_distance + interactive mouse drag & rebound.
+    {
+        auto puppet = BuildTwoBonePuppet(false);
+        puppet->bones[1].bind_parent = 0;
+        puppet->bones[1].anim_parent = 0;
+        puppet->bones[1].simulation_json = R"({
+            "mode": "spring",
+            "physicstranslation": true,
+            "physicsrotation": true,
+            "translationalstiffness": 40.0,
+            "translationalfriction": 4.0,
+            "rotationalstiffness": 20.0,
+            "rotationalfriction": 3.0,
+            "maxdistance": 25.0,
+            "gravityenabled": false,
+            "limitrotation": true,
+            "minangle": -30.0,
+            "maxangle": 30.0
+        })";
+        puppet->prepared();
+
+        const auto& sim = puppet->bones[1].simulation;
+        Require(sim.mode == wallpaper::WPPuppet::Bone::SimulationConfig::Mode::Spring,
+                "expected spring simulation mode");
+        Require(sim.physics_translation && sim.physics_rotation,
+                "expected both translation and rotation physics enabled");
+        Require(Near(sim.max_distance, 25.0f), "max_distance mismatch");
+        Require(sim.limit_rotation && Near(sim.min_angle_deg, -30.0f) && Near(sim.max_angle_deg, 30.0f),
+                "rotation limits mismatch");
+
+        wallpaper::WPPuppetLayer layer(puppet);
+        layer.prepared({});
+        // Seed rest pose (child bone at x=15, y=0).
+        layer.genFrame(0.016);
+        const float rest_x = puppet->BoneModelTransform(1).translation().x();
+        Require(Near(rest_x, 15.0f, 0.01f), "initial child bone rest position mismatch");
+
+        // Interactive mouse drag: grab near (15, 0) and pull toward (50, 0).
+        layer.UpdatePointerInput(true, Eigen::Vector3f(15.0f, 0.0f, 0.0f));
+        layer.UpdatePointerInput(true, Eigen::Vector3f(50.0f, 0.0f, 0.0f));
+        for (int step = 0; step < 40; ++step) {
+            layer.genFrame(0.016);
+        }
+        const float dragged_x = puppet->BoneModelTransform(1).translation().x();
+        Require(dragged_x > 25.0f && dragged_x <= 40.1f,
+                "interactive drag should pull bone elastically within max_distance clamp");
+
+        // Release pointer: spring must pull bone back toward rest_x (15.0).
+        layer.UpdatePointerInput(false, Eigen::Vector3f(50.0f, 0.0f, 0.0f));
+        for (int step = 0; step < 120; ++step) {
+            layer.genFrame(0.016);
+        }
+        const float rebounded_x = puppet->BoneModelTransform(1).translation().x();
+        Require(std::abs(rebounded_x - rest_x) < 2.0f,
+                "released spring bone should rebound back toward rest pose");
+    }
+
+    // 2) Gravity + rigid mode: rigid bone keeps its displaced position after release.
+    {
+        auto puppet = BuildTwoBonePuppet(false);
+        puppet->bones[1].bind_parent = 0;
+        puppet->bones[1].anim_parent = 0;
+        puppet->bones[1].simulation_json = R"({
+            "mode": "rigid",
+            "physicstranslation": true,
+            "translationalfriction": 6.0,
+            "maxdistance": 30.0,
+            "gravityenabled": false
+        })";
+        puppet->prepared();
+
+        wallpaper::WPPuppetLayer layer(puppet);
+        layer.prepared({});
+        layer.genFrame(0.016);
+
+        layer.UpdatePointerInput(true, Eigen::Vector3f(15.0f, 0.0f, 0.0f));
+        layer.UpdatePointerInput(true, Eigen::Vector3f(35.0f, 0.0f, 0.0f));
+        for (int step = 0; step < 30; ++step) {
+            layer.genFrame(0.016);
+        }
+        const float dragged_x = puppet->BoneModelTransform(1).translation().x();
+        Require(dragged_x > 25.0f, "rigid bone should follow interactive drag");
+
+        layer.UpdatePointerInput(false, Eigen::Vector3f(35.0f, 0.0f, 0.0f));
+        for (int step = 0; step < 40; ++step) {
+            layer.genFrame(0.016);
+        }
+        const float settled_x = puppet->BoneModelTransform(1).translation().x();
+        Require(settled_x > 25.0f, "rigid bone must hold its displaced pose after release");
+    }
+}
 } // namespace
 
 int main() {
     TestNormalHierarchyBindPose();
     TestMDLV21CentroidAndAnimationInheritance();
+    TestBonePhysicsAndInteractiveWarp();
     return 0;
 }
