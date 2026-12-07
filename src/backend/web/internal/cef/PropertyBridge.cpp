@@ -25,6 +25,31 @@ std::string buildBridgeApplyCall(std::string payload_expr) {
                "})();";
     return snippet;
 }
+
+std::string buildBridgeMethodCall(const char* bridge_fn, const char* listener_method,
+                                  std::string payload_expr) {
+    std::string snippet = "(function(){";
+    snippet += "  if (typeof window.";
+    snippet += bridge_fn;
+    snippet += " === 'function') { window.";
+    snippet += bridge_fn;
+    snippet += "(";
+    snippet += payload_expr;
+    snippet += "); return; }";
+    snippet += "  if (typeof window.wallpaperPropertyListener !== 'object' || window.wallpaperPropertyListener === null) return;";
+    snippet += "  if (typeof window.wallpaperPropertyListener.";
+    snippet += listener_method;
+    snippet += " !== 'function') return;";
+    snippet += "  try { window.wallpaperPropertyListener.";
+    snippet += listener_method;
+    snippet += "(";
+    snippet += payload_expr;
+    snippet += "); } catch (e) { console.error('web: ";
+    snippet += listener_method;
+    snippet += " threw:', e); }";
+    snippet += "})();";
+    return snippet;
+}
 } // namespace
 
 std::string BuildPropertyListenerBootstrapSnippet() {
@@ -33,17 +58,50 @@ std::string BuildPropertyListenerBootstrapSnippet() {
         "  if (window.__weweb_property_bridge_installed) return;"
         "  window.__weweb_property_bridge_installed = true;"
         "  var pending = [];"
+        "  var pendingGeneral = [];"
+        "  var hasPendingPaused = false;"
+        "  var pendingPaused = false;"
         "  var pollId = 0;"
         "  var flush = function(){"
         "    var listener = window.wallpaperPropertyListener;"
         "    if (typeof listener !== 'object' || listener === null) return false;"
-        "    if (typeof listener.applyUserProperties !== 'function') return false;"
-        "    while (pending.length > 0) {"
-        "      var payload = pending.shift();"
-        "      try {"
-        "        listener.applyUserProperties(payload);"
-        "      } catch (e) {"
-        "        console.error('web: applyUserProperties threw:', e);"
+        "    var hasUser = typeof listener.applyUserProperties === 'function';"
+        "    var hasGeneral = typeof listener.applyGeneralProperties === 'function';"
+        "    var hasPaused = typeof listener.setPaused === 'function';"
+        "    if (!hasUser && !hasGeneral && !hasPaused) return false;"
+        "    if (hasUser) {"
+        "      while (pending.length > 0) {"
+        "        var payload = pending.shift();"
+        "        try {"
+        "          listener.applyUserProperties(payload);"
+        "        } catch (e) {"
+        "          console.error('web: applyUserProperties threw:', e);"
+        "        }"
+        "      }"
+        "    } else {"
+        "      pending.length = 0;"
+        "    }"
+        "    if (hasGeneral) {"
+        "      while (pendingGeneral.length > 0) {"
+        "        var generalPayload = pendingGeneral.shift();"
+        "        try {"
+        "          listener.applyGeneralProperties(generalPayload);"
+        "        } catch (e) {"
+        "          console.error('web: applyGeneralProperties threw:', e);"
+        "        }"
+        "      }"
+        "    } else {"
+        "      pendingGeneral.length = 0;"
+        "    }"
+        "    if (hasPendingPaused) {"
+        "      var isPaused = pendingPaused;"
+        "      hasPendingPaused = false;"
+        "      if (hasPaused) {"
+        "        try {"
+        "          listener.setPaused(isPaused);"
+        "        } catch (e) {"
+        "          console.error('web: setPaused threw:', e);"
+        "        }"
         "      }"
         "    }"
         "    if (pollId) { window.clearInterval(pollId); pollId = 0; }"
@@ -56,6 +114,18 @@ std::string BuildPropertyListenerBootstrapSnippet() {
         "  window.__weweb_applyUserProperties = function(payload){"
         "    if (typeof payload === 'undefined') return false;"
         "    pending.push(payload);"
+        "    if (!flush()) startPolling();"
+        "    return true;"
+        "  };"
+        "  window.__weweb_applyGeneralProperties = function(payload){"
+        "    if (typeof payload === 'undefined') return false;"
+        "    pendingGeneral.push(payload);"
+        "    if (!flush()) startPolling();"
+        "    return true;"
+        "  };"
+        "  window.__weweb_setPaused = function(paused){"
+        "    pendingPaused = !!paused;"
+        "    hasPendingPaused = true;"
         "    if (!flush()) startPolling();"
         "    return true;"
         "  };"
@@ -92,5 +162,20 @@ std::string BuildApplyUserPropertySnippet(const std::string& key, const std::str
     payload += value_json;
     payload += "}";
     return buildBridgeApplyCall(std::move(payload));
+}
+
+std::string BuildApplyGeneralPropertiesSnippet(int fps) {
+    if (fps <= 0) {
+        return {};
+    }
+    std::string payload = "{\"fps\":";
+    payload += std::to_string(fps);
+    payload += "}";
+    return buildBridgeMethodCall(
+        "__weweb_applyGeneralProperties", "applyGeneralProperties", std::move(payload));
+}
+
+std::string BuildSetPausedSnippet(bool paused) {
+    return buildBridgeMethodCall("__weweb_setPaused", "setPaused", paused ? "true" : "false");
 }
 } // namespace wallpaper

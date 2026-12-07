@@ -72,8 +72,8 @@ cmake --build build-check -j2 --target sceneviewer
   - [x] Scripted click & cursor interactions
   - [ ] Interactive puppet warps & translation springs
   - [ ] Bone physics simulation
-- [x] SceneScript (QuickJS: `engine`, `thisScene`, `thisLayer`, `shared`, `localStorage`, `WEMath`/`WEColor`/`WEVector`, `Mat4`, MPRIS, audio buffers)
-  - [ ] `Mat3`, `mediaStatusChanged`/`mediaTimelineChanged`, `IModelData`, `IVideoTexture`
+- [x] SceneScript (QuickJS: `engine`, `thisScene`, `thisLayer`, `shared`, `localStorage`, `WEMath`/`WEColor`/`WEVector`, `Mat3`/`Mat4`, MPRIS incl. `mediaStatusChanged`, audio buffers)
+  - [ ] `mediaTimelineChanged`, `IModelData`, `IVideoTexture`
 - [x] User Properties (live in-place updates)
 
 ### Video renderer
@@ -86,9 +86,9 @@ cmake --build build-check -j2 --target sceneviewer
 ### Web renderer (CEF)
 
 - [x] Off-screen rendering (OSR) via DMA-BUF shared texture (Linux `x86_64`)
-- [x] `wallpaperPropertyListener` (including late listener assignment replay)
+- [x] `wallpaperPropertyListener` (`applyUserProperties`, `applyGeneralProperties`, `setPaused`, including late listener assignment replay)
 - [x] `wallpaperRegisterAudioListener` (64-bin stereo spectrum)
 - [x] Pointer/keyboard input forwarding, pause/resume, and volume
-- [ ] `applyGeneralProperties`, `userDirectoryFiles*`, and `wallpaperRegisterMedia*Listener`
+- [x] WebGL `mediump`/`lowp` → `highp` shader precision promotion on narrow GLES contexts & CEF 156+ AMD DCC guard
+- [ ] `userDirectoryFiles*` and `wallpaperRegisterMedia*Listener`
 - [ ] Automatic CPU `OnPaint` fallback when GPU lacks DRM modifier support
-- [ ] WebGL `mediump`/`lowp` → `highp` shader precision promotion
