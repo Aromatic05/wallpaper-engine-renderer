@@ -27,3 +27,67 @@ cmake --build build-check -j2
 ctest --test-dir build-check --output-on-failure
 cmake --build build-check -j2 --target sceneviewer
 ```
+
+## Feature compatibility
+
+### Scene renderer
+
+- [x] Layer
+  - [x] Image / Solid
+  - [x] Composition / Fullscreen
+  - [x] Text (FreeType layout, 300 DPI point scaling)
+- [x] Effect & Post-Processing
+  - [x] Basic effects & custom shaders (`#include`, combos, `_rt_*` targets)
+  - [x] Mouse position with delay
+  - [x] Parallax & Depth Parallax
+  - [x] ColorBlendMode & blend modes
+  - [x] Global bloom & MSAA
+  - [ ] PBR light & directional shadow cascades (`_rt_shadowAtlas` / `castshadow`)
+  - [ ] Spotlight cookies (`_alias_lightCookie`)
+- [x] Camera
+  - [x] Zoom
+  - [x] Shake
+  - [x] 3D Model Camera Path
+- [x] Audio
+  - [x] Loop / Random / Queue playback
+  - [x] Audio visualization (64-bin stereo FFT spectrum)
+  - [ ] 3D Spatial audio (`spatialization`)
+- [x] Particle System
+  - [x] Renderers (Sprite, Rope, Spritetrail; `ropetrail` currently maps to `spritetrail`)
+  - [x] Emitters (Box, Sphere, Warmup)
+  - [ ] Layer Image Emitter (`layerimage`)
+  - [x] Core Initializers (9/16) & Operators (12/24)
+  - [ ] Advanced Initializers (HSV/Color list/Remap/Event inherit) & Operators (Boids/Cap velocity/Collision)
+  - [x] Control Points & Mouse Follow
+  - [x] Children emitters
+  - [x] Audio Response
+- [x] Puppet & 3D
+  - [x] 3D Models (`.mdl`)
+  - [x] Mesh & Skeleton (`MDLS` / `MDLB`)
+  - [x] Skeletal Animation & `ended` callbacks (`MDLA`)
+  - [x] Attachments (`MDAT`)
+  - [x] Mesh masks & bone opacity
+  - [x] Shape / Morph Animations (`MDLA6`)
+  - [x] Scripted click & cursor interactions
+  - [ ] Interactive puppet warps & translation springs
+  - [ ] Bone physics simulation
+- [x] SceneScript (QuickJS: `engine`, `thisScene`, `thisLayer`, `shared`, `localStorage`, `WEMath`/`WEColor`/`WEVector`, `Mat4`, MPRIS, audio buffers)
+  - [ ] `Mat3`, `mediaStatusChanged`/`mediaTimelineChanged`, `IModelData`, `IVideoTexture`
+- [x] User Properties (live in-place updates)
+
+### Video renderer
+
+- [x] GStreamer hardware-accelerated DMA-BUF zero-copy (`vapostproc` `DMA_DRM`)
+- [x] GStreamer `< 1.24.3` compatibility export (`VAMemory` BGRA + `vaExportSurfaceHandle`)
+- [x] Shared-memory (SHM) fallback
+- [x] Volume, mute, playback speed, and looping
+
+### Web renderer (CEF)
+
+- [x] Off-screen rendering (OSR) via DMA-BUF shared texture (Linux `x86_64`)
+- [x] `wallpaperPropertyListener` (including late listener assignment replay)
+- [x] `wallpaperRegisterAudioListener` (64-bin stereo spectrum)
+- [x] Pointer/keyboard input forwarding, pause/resume, and volume
+- [ ] `applyGeneralProperties`, `userDirectoryFiles*`, and `wallpaperRegisterMedia*Listener`
+- [ ] Automatic CPU `OnPaint` fallback when GPU lacks DRM modifier support
+- [ ] WebGL `mediump`/`lowp` → `highp` shader precision promotion
