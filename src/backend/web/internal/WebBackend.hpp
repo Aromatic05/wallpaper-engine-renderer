@@ -102,5 +102,6 @@ private:
     bool                                m_reportedMissingAcceleratedFrames { false };
     bool                                m_reportedUnsupportedAcceleratedFormat { false };
     int                                 m_updatesWithoutAcceleratedFrame { 0 };
+    int                                 m_consecutiveAcceleratedPublishFailures { 0 };
 };
 } // namespace wallpaper
