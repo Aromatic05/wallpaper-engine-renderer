@@ -119,6 +119,14 @@ public:
     // __weweb_pushAudio. No-op until the page's V8 context exists.
     virtual void PushAudioData(const float* data, std::size_t count) = 0;
 
+    // Forward a media event ("status", "properties", "playback", "thumbnail",
+    // "timeline") with a JSON payload to page listeners registered via
+    // window.wallpaperRegisterMedia*Listener.
+    virtual void PushMediaEvent(std::string_view event_type, std::string_view payload_json) {
+        (void)event_type;
+        (void)payload_json;
+    }
+
     // True once the browser has been closed (close button, host-driven
     // shutdown, JS-driven close, etc.).
     virtual bool ShouldExit() const = 0;

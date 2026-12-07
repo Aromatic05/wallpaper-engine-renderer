@@ -290,6 +290,15 @@ void pushAudioData(WeCefHostHandle* host, const float* data, size_t count) {
     if (host && host->impl) host->impl->PushAudioData(data, count);
 }
 
+void pushMediaEvent(WeCefHostHandle* host, WeCefStringView event_type,
+                    WeCefStringView payload_json) {
+    if (host && host->impl) {
+        const std::string type_string    = toOwnedString(event_type);
+        const std::string payload_string = toOwnedString(payload_json);
+        host->impl->PushMediaEvent(type_string, payload_string);
+    }
+}
+
 int shouldExit(WeCefHostHandle* host) {
     return host && host->impl && host->impl->ShouldExit() ? 1 : 0;
 }
@@ -332,6 +341,7 @@ const WeCefHostApi kHostApi = {
     &shutdown,
     &helperMain,
     &lastError,
+    &pushMediaEvent,
 };
 } // namespace
 

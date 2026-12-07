@@ -148,6 +148,10 @@ typedef struct WeCefHostApi {
     int (*helper_main)(int argc, char** argv);
 
     const char* (*last_error)(void);
+
+    void (*push_media_event)(WeCefHostHandle* host,
+                             WeCefStringView event_type,
+                             WeCefStringView payload_json);
 } WeCefHostApi;
 
 typedef const WeCefHostApi* (*WeCefGetHostApiFn)(uint32_t version);

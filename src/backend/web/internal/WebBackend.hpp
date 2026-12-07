@@ -5,6 +5,7 @@
 #include "runtime/backend/BackendContext.hpp"
 #include "runtime/backend/BackendReadyState.hpp"
 #include "runtime/backend/ContentBackend.hpp"
+#include "wallpaper/MediaState.hpp"
 
 #include "../../../include/wallpaper/web/WebEngineServices.hpp"
 
@@ -71,6 +72,7 @@ private:
     Result<void>        reopenBrowserHost();
     Result<void>        validateSubprocessPath(const std::filesystem::path& path);
     std::pair<int, int> resolveInputPixels(const InputEvent& event) const;
+    void                pushMediaState(const MediaState& state, bool force_all);
 
 private:
     BackendContext                      m_context;
@@ -87,6 +89,8 @@ private:
     std::int32_t                        m_fps { 30 };
     bool                                m_muted { false };
     std::shared_ptr<std::vector<float>> m_audioSamples;
+    std::shared_ptr<MediaState>         m_mediaState;
+    std::optional<MediaState>           m_dispatchedMediaState;
     bool                                m_paused { false };
     bool                                m_started { false };
     bool                                m_acceleratedPaintActive { false };

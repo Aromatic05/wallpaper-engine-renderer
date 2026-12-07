@@ -207,6 +207,16 @@ public:
         if (host_ && api_) api_->push_audio_data(host_, data, count);
     }
 
+    void PushMediaEvent(std::string_view event_type, std::string_view payload_json) override {
+        if (! host_ || ! api_ || api_->struct_size < sizeof(WeCefHostApi) ||
+            ! api_->push_media_event) {
+            return;
+        }
+        const WeCefStringView type_view { event_type.data(), event_type.size() };
+        const WeCefStringView payload_view { payload_json.data(), payload_json.size() };
+        api_->push_media_event(host_, type_view, payload_view);
+    }
+
     bool ShouldExit() const override {
         return host_ && api_ ? api_->should_exit(host_) != 0 : false;
     }

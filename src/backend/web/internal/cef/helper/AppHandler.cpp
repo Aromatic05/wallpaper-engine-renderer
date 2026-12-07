@@ -156,6 +156,38 @@ void AppHandler::OnContextCreated(CefRefPtr<CefBrowser> /*browser*/, CefRefPtr<C
         "})();";
     frame->ExecuteJavaScript(kAudioApi, "wallpaper://internal/audio_api.js", 0);
 
+    // WE web media integration APIs (status/properties/playback/thumbnail/timeline).
+    // Caches the most recent payload per channel so late-registered listeners
+    // immediately receive the current MPRIS media state.
+    static const char kMediaApi[] =
+        "(function(){"
+        "  if (window.__weweb_media_installed) return;"
+        "  window.__weweb_media_installed = true;"
+        "  var buckets = { status: [], properties: [], playback: [], thumbnail: [], timeline: [] };"
+        "  var latest = {};"
+        "  function reg(type, cb){"
+        "    if (typeof cb !== 'function' || !buckets[type]) return;"
+        "    buckets[type].push(cb);"
+        "    if (Object.prototype.hasOwnProperty.call(latest, type)) {"
+        "      try { cb(latest[type]); } catch (e) {}"
+        "    }"
+        "  }"
+        "  window.wallpaperRegisterMediaStatusListener = function(cb){ reg('status', cb); };"
+        "  window.wallpaperRegisterMediaPropertiesListener = function(cb){ reg('properties', cb); };"
+        "  window.wallpaperRegisterMediaPlaybackListener = function(cb){ reg('playback', cb); };"
+        "  window.wallpaperRegisterMediaThumbnailListener = function(cb){ reg('thumbnail', cb); };"
+        "  window.wallpaperRegisterMediaTimelineListener = function(cb){ reg('timeline', cb); };"
+        "  window.__weweb_pushMedia = function(type, payload){"
+        "    if (!buckets[type]) return;"
+        "    latest[type] = payload;"
+        "    var list = buckets[type];"
+        "    for (var i = 0; i < list.length; i++){"
+        "      try { list[i](payload); } catch (e) {}"
+        "    }"
+        "  };"
+        "})();";
+    frame->ExecuteJavaScript(kMediaApi, "wallpaper://internal/media_api.js", 0);
+
     const auto propertyBridge = BuildPropertyListenerBootstrapSnippet();
     if (! propertyBridge.empty()) {
         frame->ExecuteJavaScript(

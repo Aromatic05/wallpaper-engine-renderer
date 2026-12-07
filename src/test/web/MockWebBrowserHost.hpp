@@ -179,6 +179,12 @@ public:
         last_audio.assign(data, data + count);
     }
 
+    void PushMediaEvent(std::string_view event_type, std::string_view payload_json) override {
+        calls.push_back({"PushMediaEvent"});
+        media_events.emplace_back(std::string(event_type), std::string(payload_json));
+    }
+    std::vector<std::pair<std::string, std::string>> media_events;
+
     bool ShouldExit() const override { return false; }
 
     void RequestClose() override {
