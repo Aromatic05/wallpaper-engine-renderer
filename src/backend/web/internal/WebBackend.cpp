@@ -282,8 +282,16 @@ void WebBackend::configurePaintCallbacks(bool acceleratedPaint) {
             if (! m_frameSwapchain->publishFrame(frame)) {
                 appendDiagnostic(DiagnosticSeverity::Warning,
                                  "web backend failed to publish accelerated paint frame");
+                ++m_consecutiveAcceleratedPublishFailures;
+                if (m_softwareFallbackEnabled && m_consecutiveAcceleratedPublishFailures >= 3) {
+                    appendDiagnostic(DiagnosticSeverity::Warning,
+                                     "web backend hit repeated DMA-BUF publish failures; "
+                                     "falling back to CPU OnPaint/SHM output");
+                    m_forceSoftwareRestartRequested.store(true);
+                }
                 return;
             }
+            m_consecutiveAcceleratedPublishFailures = 0;
             m_sharedState->acceleratedFrameSeen.store(true);
             m_updatesWithoutAcceleratedFrame = 0;
             m_sharedState->frameRequested.store(true);
@@ -562,6 +570,7 @@ Result<void> WebBackend::reopenBrowserHost() {
     m_acceleratedPaintActive = acceleratedPaint;
     m_sharedState->acceleratedFrameSeen.store(false);
     m_updatesWithoutAcceleratedFrame = 0;
+    m_consecutiveAcceleratedPublishFailures = 0;
     return Result<void>::success();
 }
 

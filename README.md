@@ -72,7 +72,7 @@ cmake --build build-check -j2 --target sceneviewer
   - [x] Bone physics simulation (`MDLS` `simulation_json` spring/rigid rotational & translational solvers, gravity, angle/torque limits)
 - [x] SceneScript (QuickJS: `engine`, `thisScene`, `thisLayer`, `shared`, `localStorage`, `WEMath`/`WEColor`/`WEVector`, `Mat3`/`Mat4`, MPRIS incl. `mediaStatusChanged`, audio buffers)
   - [x] `mediaTimelineChanged` (`position` / `duration`)
-  - [ ] `IModelData`, `IVideoTexture`
+  - [x] `IModelData` (`createModelData` / `destroyModelData`) & `IVideoTexture` (`getVideoTexture()`)
 - [x] User Properties (live in-place updates)
 
 ### Video renderer
@@ -91,4 +91,4 @@ cmake --build build-check -j2 --target sceneviewer
 - [x] Pointer/keyboard input forwarding, pause/resume, and volume
 - [x] WebGL `mediump`/`lowp` → `highp` shader precision promotion on narrow GLES contexts & CEF 156+ AMD DCC guard
 - [x] `userDirectoryFilesAddedOrChanged` / `userDirectoryFilesRemoved` (with directory property scan & late-listener replay)
-- [ ] Automatic CPU `OnPaint` fallback when GPU lacks DRM modifier support
+- [x] Automatic CPU `OnPaint` / SHM fallback when GPU lacks DRM modifier support or DMA-BUF publish fails

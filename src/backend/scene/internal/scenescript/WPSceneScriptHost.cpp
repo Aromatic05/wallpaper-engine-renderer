@@ -1335,7 +1335,30 @@ std::string BuildPersistentScript(std::string_view script_source) {
            "},\n"
         << "      get rate() { return __native.videoTextureCall(nodeId, 'rate'); },\n"
         << "      set rate(value) { __native.videoTextureCall(nodeId, 'rate', value); },\n"
+        << "      getDuration() { return __native.videoTextureCall(nodeId, 'getDuration'); },\n"
+        << "      isReady() { return !!__native.videoTextureCall(nodeId, 'isReady'); },\n"
         << "      isPlaying() { return !!__native.videoTextureCall(nodeId, 'isPlaying'); }\n"
+        << "    };\n"
+        << "  }\n"
+        << "  function createModelDataHandle(modelId) {\n"
+        << "    if (!(modelId > 0)) return undefined;\n"
+        << "    return {\n"
+        << "      id: modelId,\n"
+        << "      getVertexCount() { return __native.modelDataCall(modelId, 'getVertexCount'); },\n"
+        << "      getIndexCount() { return __native.modelDataCall(modelId, 'getIndexCount'); },\n"
+        << "      getBoneCount() { return __native.modelDataCall(modelId, 'getBoneCount'); },\n"
+        << "      getAttachmentCount() { return __native.modelDataCall(modelId, 'getAttachmentCount'); },\n"
+        << "      getVertexPosition(idx) {\n"
+        << "        const p = __native.modelDataCall(modelId, 'getVertexPosition', idx);\n"
+        << "        return Array.isArray(p) ? new Vec3(p[0], p[1], p[2]) : new Vec3(0, 0, 0);\n"
+        << "      },\n"
+        << "      setVertexPosition(idx, pos) {\n"
+        << "        const v = pos ? [Number(pos.x ?? pos[0] ?? 0), Number(pos.y ?? pos[1] ?? 0), Number(pos.z ?? pos[2] ?? 0)] : [0, 0, 0];\n"
+        << "        return !!__native.modelDataCall(modelId, 'setVertexPosition', idx, v);\n"
+        << "      },\n"
+        << "      getBoneName(idx) { return __native.modelDataCall(modelId, 'getBoneName', idx); },\n"
+        << "      getAttachmentName(idx) { return __native.modelDataCall(modelId, 'getAttachmentName', idx); },\n"
+        << "      destroy() { return !!__native.destroyModelData(modelId); }\n"
         << "    };\n"
         << "  }\n"
         << "  function createTimelineAnimation(animationId) {\n"
@@ -1672,6 +1695,14 @@ std::string BuildPersistentScript(std::string_view script_source) {
         << "    },\n"
         << "    getInitialLayerConfig(layer) {\n"
         << "      return __native.getInitialSceneLayerConfig(layer);\n"
+        << "    },\n"
+        << "    createModelData(config) {\n"
+        << "      const id = __native.createModelData(config);\n"
+        << "      return id > 0 ? createModelDataHandle(id) : undefined;\n"
+        << "    },\n"
+        << "    destroyModelData(modelData) {\n"
+        << "      const id = (modelData && typeof modelData === 'object') ? Number(modelData.id ?? 0) : Number(modelData ?? 0);\n"
+        << "      return !!__native.destroyModelData(id);\n"
         << "    }\n"
         << "  };\n"
         << "  const __sceneProxy = new Proxy(__sceneMethods, {\n"
@@ -2296,6 +2327,14 @@ struct WPSceneScriptHost::Opaque {
     std::vector<SceneRegistrationRange> pending_scene_registration_ranges;
     std::vector<int32_t>                deferred_residency_warmup_layer_ids;
     std::size_t                         deferred_residency_warmup_index { 0 };
+    struct DynamicModelData {
+        std::vector<std::array<float, 3>> vertices;
+        std::vector<uint32_t>             indices;
+        std::vector<std::string>          bone_names;
+        std::vector<std::string>          attachment_names;
+    };
+    int32_t                                        next_model_data_id { 1 };
+    std::unordered_map<int32_t, DynamicModelData>  model_data_entries;
 };
 
 std::optional<WPDynamicValue> ReadOriginalLayerPropertyValue(
@@ -7823,9 +7862,17 @@ JSValue NativeVideoTextureCall(JSContext* context, JSValueConst, int argc, JSVal
     const auto keys = ResolveVideoTextureKeysForNode(opaque, node);
     if (keys.empty()) {
         if (command == "isPlaying") return JS_NewBool(context, false);
+        if (command == "isReady") return JS_NewBool(context, false);
         if (command == "getCurrentTime") return JS_NewFloat64(context, 0.0);
+        if (command == "getDuration") return JS_NewFloat64(context, 0.0);
         if (command == "rate") return argc >= 3 ? JS_UNDEFINED : JS_NewFloat64(context, 1.0);
         return JS_UNDEFINED;
+    }
+    if (command == "isReady") {
+        return JS_NewBool(context, true);
+    }
+    if (command == "getDuration") {
+        return JS_NewFloat64(context, 0.0);
     }
 
     auto current_time_for_key = [&](const std::string& key) {
@@ -7950,6 +7997,131 @@ JSValue NativeVideoTextureCall(JSContext* context, JSValueConst, int argc, JSVal
         return JS_NewBool(context, any_playing);
     }
 
+    return JS_UNDEFINED;
+}
+
+JSValue NativeCreateModelData(JSContext* context, JSValueConst, int argc, JSValueConst* argv) {
+    auto* opaque = GetOpaque(context);
+    if (opaque == nullptr) return JS_NewInt32(context, 0);
+
+    WPSceneScriptHost::Opaque::DynamicModelData data;
+    if (argc >= 1 && JS_IsObject(argv[0])) {
+        JSValue verts = JS_GetPropertyStr(context, argv[0], "vertices");
+        if (JS_IsArray(verts)) {
+            int64_t len = 0;
+            JSValue len_v = JS_GetPropertyStr(context, verts, "length");
+            JS_ToInt64(context, &len, len_v);
+            JS_FreeValue(context, len_v);
+            for (int64_t i = 0; i + 2 < len; i += 3) {
+                double x = 0.0, y = 0.0, z = 0.0;
+                JSValue vx = JS_GetPropertyUint32(context, verts, static_cast<uint32_t>(i));
+                JSValue vy = JS_GetPropertyUint32(context, verts, static_cast<uint32_t>(i + 1));
+                JSValue vz = JS_GetPropertyUint32(context, verts, static_cast<uint32_t>(i + 2));
+                JS_ToFloat64(context, &x, vx);
+                JS_ToFloat64(context, &y, vy);
+                JS_ToFloat64(context, &z, vz);
+                JS_FreeValue(context, vx);
+                JS_FreeValue(context, vy);
+                JS_FreeValue(context, vz);
+                data.vertices.push_back({ static_cast<float>(x), static_cast<float>(y), static_cast<float>(z) });
+            }
+        }
+        JS_FreeValue(context, verts);
+
+        JSValue indices = JS_GetPropertyStr(context, argv[0], "indices");
+        if (JS_IsArray(indices)) {
+            int64_t len = 0;
+            JSValue len_v = JS_GetPropertyStr(context, indices, "length");
+            JS_ToInt64(context, &len, len_v);
+            JS_FreeValue(context, len_v);
+            for (int64_t i = 0; i < len; ++i) {
+                int32_t idx = 0;
+                JSValue vi  = JS_GetPropertyUint32(context, indices, static_cast<uint32_t>(i));
+                JS_ToInt32(context, &idx, vi);
+                JS_FreeValue(context, vi);
+                if (idx >= 0) data.indices.push_back(static_cast<uint32_t>(idx));
+            }
+        }
+        JS_FreeValue(context, indices);
+    }
+    const int32_t id = opaque->next_model_data_id++;
+    opaque->model_data_entries.emplace(id, std::move(data));
+    return JS_NewInt32(context, id);
+}
+
+JSValue NativeDestroyModelData(JSContext* context, JSValueConst, int argc, JSValueConst* argv) {
+    auto* opaque = GetOpaque(context);
+    if (opaque == nullptr || argc < 1) return JS_FALSE;
+    int32_t id = 0;
+    if (JS_ToInt32(context, &id, argv[0]) != 0) return JS_FALSE;
+    return JS_NewBool(context, opaque->model_data_entries.erase(id) > 0);
+}
+
+JSValue NativeModelDataCall(JSContext* context, JSValueConst, int argc, JSValueConst* argv) {
+    auto* opaque = GetOpaque(context);
+    if (opaque == nullptr || argc < 2) return JS_UNDEFINED;
+    int32_t id = 0;
+    if (JS_ToInt32(context, &id, argv[0]) != 0) return JS_UNDEFINED;
+    const auto it = opaque->model_data_entries.find(id);
+    if (it == opaque->model_data_entries.end()) return JS_UNDEFINED;
+    const char* cmd_c = JS_ToCString(context, argv[1]);
+    if (cmd_c == nullptr) return JS_UNDEFINED;
+    const std::string cmd(cmd_c);
+    JS_FreeCString(context, cmd_c);
+
+    auto& data = it->second;
+    if (cmd == "getVertexCount") return JS_NewInt32(context, static_cast<int32_t>(data.vertices.size()));
+    if (cmd == "getIndexCount") return JS_NewInt32(context, static_cast<int32_t>(data.indices.size()));
+    if (cmd == "getBoneCount") return JS_NewInt32(context, static_cast<int32_t>(data.bone_names.size()));
+    if (cmd == "getAttachmentCount") return JS_NewInt32(context, static_cast<int32_t>(data.attachment_names.size()));
+    if (cmd == "getVertexPosition" && argc >= 3) {
+        int32_t idx = 0;
+        if (JS_ToInt32(context, &idx, argv[2]) != 0 || idx < 0 ||
+            static_cast<usize>(idx) >= data.vertices.size()) {
+            return JS_UNDEFINED;
+        }
+        const auto& v   = data.vertices[static_cast<usize>(idx)];
+        JSValue     arr = JS_NewArray(context);
+        JS_SetPropertyUint32(context, arr, 0, JS_NewFloat64(context, v[0]));
+        JS_SetPropertyUint32(context, arr, 1, JS_NewFloat64(context, v[1]));
+        JS_SetPropertyUint32(context, arr, 2, JS_NewFloat64(context, v[2]));
+        return arr;
+    }
+    if (cmd == "setVertexPosition" && argc >= 4 && JS_IsArray(argv[3])) {
+        int32_t idx = 0;
+        if (JS_ToInt32(context, &idx, argv[2]) != 0 || idx < 0 ||
+            static_cast<usize>(idx) >= data.vertices.size()) {
+            return JS_FALSE;
+        }
+        double x = 0.0, y = 0.0, z = 0.0;
+        JSValue vx = JS_GetPropertyUint32(context, argv[3], 0);
+        JSValue vy = JS_GetPropertyUint32(context, argv[3], 1);
+        JSValue vz = JS_GetPropertyUint32(context, argv[3], 2);
+        JS_ToFloat64(context, &x, vx);
+        JS_ToFloat64(context, &y, vy);
+        JS_ToFloat64(context, &z, vz);
+        JS_FreeValue(context, vx);
+        JS_FreeValue(context, vy);
+        JS_FreeValue(context, vz);
+        data.vertices[static_cast<usize>(idx)] = { static_cast<float>(x), static_cast<float>(y), static_cast<float>(z) };
+        return JS_TRUE;
+    }
+    if (cmd == "getBoneName" && argc >= 3) {
+        int32_t idx = 0;
+        if (JS_ToInt32(context, &idx, argv[2]) != 0 || idx < 0 ||
+            static_cast<usize>(idx) >= data.bone_names.size()) {
+            return JS_NewString(context, "");
+        }
+        return JS_NewString(context, data.bone_names[static_cast<usize>(idx)].c_str());
+    }
+    if (cmd == "getAttachmentName" && argc >= 3) {
+        int32_t idx = 0;
+        if (JS_ToInt32(context, &idx, argv[2]) != 0 || idx < 0 ||
+            static_cast<usize>(idx) >= data.attachment_names.size()) {
+            return JS_NewString(context, "");
+        }
+        return JS_NewString(context, data.attachment_names[static_cast<usize>(idx)].c_str());
+    }
     return JS_UNDEFINED;
 }
 
@@ -9146,6 +9318,18 @@ WPSceneScriptHost::WPSceneScriptHost(Scene* scene): m_scene(scene), m_impl(new O
                       m_impl->native_bridge,
                       "videoTextureCall",
                       JS_NewCFunction(context, NativeVideoTextureCall, "videoTextureCall", 2));
+    JS_SetPropertyStr(context,
+                      m_impl->native_bridge,
+                      "createModelData",
+                      JS_NewCFunction(context, NativeCreateModelData, "createModelData", 1));
+    JS_SetPropertyStr(context,
+                      m_impl->native_bridge,
+                      "destroyModelData",
+                      JS_NewCFunction(context, NativeDestroyModelData, "destroyModelData", 1));
+    JS_SetPropertyStr(context,
+                      m_impl->native_bridge,
+                      "modelDataCall",
+                      JS_NewCFunction(context, NativeModelDataCall, "modelDataCall", 4));
     JS_SetPropertyStr(
         context,
         m_impl->native_bridge,
