@@ -27,6 +27,37 @@ public:
         Single
     };
     struct Bone {
+        struct SimulationConfig {
+            enum class Mode {
+                None,
+                Spring,
+                Rigid,
+            };
+
+            Mode            mode { Mode::None };
+            bool            physics_rotation { false };
+            bool            physics_translation { false };
+            float           rot_stiffness { 10.0f };
+            float           rot_friction { 2.0f };
+            float           rot_inertia { 0.0f };
+            float           trans_stiffness { 10.0f };
+            float           trans_friction { 2.0f };
+            float           trans_inertia { 0.0f };
+            float           max_distance { 0.0f };
+            bool            gravity_enabled { false };
+            float           tip_mass { 1.0f };
+            float           tip_size { 0.0f };
+            float           effective_tip_size { 32.0f };
+            float           tip_forward_angle_deg { 0.0f };
+            Eigen::Vector3f gravity_direction { 0.0f, -1.0f, 0.0f };
+            bool            limit_rotation { false };
+            float           min_angle_deg { -180.0f };
+            float           max_angle_deg { 180.0f };
+            bool            limit_torque { false };
+            float           max_torque { 100.0f };
+            bool            interactive_drag { true };
+        };
+
         std::string     name;
         Eigen::Affine3f local_bind { Eigen::Affine3f::Identity() };
         uint32_t        file_parent { NO_PARENT };
@@ -39,6 +70,7 @@ public:
         Eigen::Matrix4f file_skin_matrix { Eigen::Matrix4f::Identity() };
         bool            has_file_skin_pivot { false };
         std::string     simulation_json;
+        SimulationConfig simulation;
         Eigen::Affine3f file_world_bind { Eigen::Affine3f::Identity() };
         bool            has_file_world_bind { false };
 
@@ -171,6 +203,8 @@ public:
     AnimationLayer*                  AnimationLayerState(usize index) noexcept;
     const WPPuppet::Animation*       AnimationDefinition(usize index) const noexcept;
     bool SetLocalBoneTransform(usize index, const Eigen::Affine3f& transform) noexcept;
+    void UpdatePointerInput(bool down, const Eigen::Vector3f& local_pos) noexcept;
+    void ResetPhysicsState() noexcept;
     void ApplyMorphs(SceneMesh&, const Eigen::Vector3f& offset) const;
 
     void updateInterpolation(double time) noexcept;
@@ -188,6 +222,15 @@ private:
         bool            enabled { false };
         Eigen::Affine3f local_transform { Eigen::Affine3f::Identity() };
     };
+    struct BonePhysicsState {
+        bool            initialized { false };
+        Eigen::Vector3f prev_target_pos { Eigen::Vector3f::Zero() };
+        float           prev_target_angle { 0.0f };
+        Eigen::Vector3f trans_offset { Eigen::Vector3f::Zero() };
+        Eigen::Vector3f trans_vel { Eigen::Vector3f::Zero() };
+        float           rot_offset { 0.0f };
+        float           rot_vel { 0.0f };
+    };
 
     double m_global_blend { 1.0 };
     double m_total_blend { 0.0 };
@@ -196,6 +239,11 @@ private:
     std::vector<float>              m_bone_alpha;
     std::vector<std::array<float, 4>> m_morph_deltas;
     std::vector<BoneOverride>       m_bone_overrides;
+    std::vector<BonePhysicsState>   m_bone_physics;
+    bool                            m_pointer_down { false };
+    Eigen::Vector3f                 m_pointer_local_pos { Eigen::Vector3f::Zero() };
+    uint32_t                        m_drag_bone_index { WPPuppet::NO_PARENT };
+    Eigen::Vector3f                 m_drag_grab_offset { Eigen::Vector3f::Zero() };
     std::shared_ptr<WPPuppet>       m_puppet;
     std::span<const Eigen::Affine3f> m_cached_skinning {};
     uint64_t                        m_cached_frame_serial { std::numeric_limits<uint64_t>::max() };

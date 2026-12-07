@@ -68,8 +68,8 @@ cmake --build build-check -j2 --target sceneviewer
   - [x] Mesh masks & bone opacity
   - [x] Shape / Morph Animations (`MDLA6`)
   - [x] Scripted click & cursor interactions
-  - [ ] Interactive puppet warps & translation springs
-  - [ ] Bone physics simulation
+  - [x] Interactive puppet warps & translation springs (pointer-drag elastic pull, `maxdistance` clamp, spring rebound)
+  - [x] Bone physics simulation (`MDLS` `simulation_json` spring/rigid rotational & translational solvers, gravity, angle/torque limits)
 - [x] SceneScript (QuickJS: `engine`, `thisScene`, `thisLayer`, `shared`, `localStorage`, `WEMath`/`WEColor`/`WEVector`, `Mat3`/`Mat4`, MPRIS incl. `mediaStatusChanged`, audio buffers)
   - [x] `mediaTimelineChanged` (`position` / `duration`)
   - [ ] `IModelData`, `IVideoTexture`

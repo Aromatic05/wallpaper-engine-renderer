@@ -3,6 +3,9 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <numbers>
+#include <sstream>
+#include <nlohmann/json.hpp>
 #include "utils/Logging.h"
 
 using namespace wallpaper;
@@ -60,6 +63,91 @@ static bool HasAuthoredTrack(const WPPuppet::Animation::BoneFrames& track) {
     return false;
 }
 
+static void ParseBoneSimulationJson(WPPuppet::Bone& bone) {
+    bone.simulation = {};
+    if (bone.simulation_json.empty()) return;
+    const auto j = nlohmann::json::parse(bone.simulation_json, nullptr, false);
+    if (j.is_discarded() || ! j.is_object()) return;
+
+    auto& sim = bone.simulation;
+    auto read_bool = [&](const char* key, bool& out) {
+        if (j.contains(key) && j[key].is_boolean()) out = j[key].get<bool>();
+        else if (j.contains(key) && j[key].is_number()) out = j[key].get<double>() != 0.0;
+    };
+    auto read_float = [&](const char* key, float& out) {
+        if (j.contains(key) && j[key].is_number()) out = j[key].get<float>();
+    };
+
+    std::string mode_str;
+    if (j.contains("mode") && j["mode"].is_string()) mode_str = j["mode"].get<std::string>();
+    else if (j.contains("type") && j["type"].is_string()) mode_str = j["type"].get<std::string>();
+    else if (j.contains("simulation") && j["simulation"].is_string()) mode_str = j["simulation"].get<std::string>();
+    if (mode_str == "spring") sim.mode = WPPuppet::Bone::SimulationConfig::Mode::Spring;
+    else if (mode_str == "rigid") sim.mode = WPPuppet::Bone::SimulationConfig::Mode::Rigid;
+
+    read_bool("physicsrotation", sim.physics_rotation);
+    if (! j.contains("physicsrotation")) read_bool("rotation", sim.physics_rotation);
+    read_bool("physicstranslation", sim.physics_translation);
+    if (! j.contains("physicstranslation")) read_bool("translation", sim.physics_translation);
+    if (sim.mode == WPPuppet::Bone::SimulationConfig::Mode::None &&
+        (sim.physics_rotation || sim.physics_translation)) {
+        sim.mode = WPPuppet::Bone::SimulationConfig::Mode::Spring;
+    }
+    if (sim.mode != WPPuppet::Bone::SimulationConfig::Mode::None &&
+        ! sim.physics_rotation && ! sim.physics_translation) {
+        sim.physics_rotation = true;
+    }
+
+    read_float("rotationalstiffness", sim.rot_stiffness);
+    if (! j.contains("rotationalstiffness")) read_float("stiffness", sim.rot_stiffness);
+    read_float("rotationalfriction", sim.rot_friction);
+    if (! j.contains("rotationalfriction")) read_float("friction", sim.rot_friction);
+    if (! j.contains("rotationalfriction") && ! j.contains("friction")) read_float("damping", sim.rot_friction);
+    read_float("rotationalinertia", sim.rot_inertia);
+    if (! j.contains("rotationalinertia")) read_float("inertia", sim.rot_inertia);
+
+    read_float("translationalstiffness", sim.trans_stiffness);
+    if (! j.contains("translationalstiffness")) read_float("stiffness", sim.trans_stiffness);
+    read_float("translationalfriction", sim.trans_friction);
+    if (! j.contains("translationalfriction")) read_float("friction", sim.trans_friction);
+    if (! j.contains("translationalfriction") && ! j.contains("friction")) read_float("damping", sim.trans_friction);
+    read_float("translationalinertia", sim.trans_inertia);
+    if (! j.contains("translationalinertia")) read_float("inertia", sim.trans_inertia);
+
+    read_float("maxdistance", sim.max_distance);
+    read_bool("gravityenabled", sim.gravity_enabled);
+    if (! j.contains("gravityenabled")) read_bool("gravity", sim.gravity_enabled);
+    read_float("tipmass", sim.tip_mass);
+    if (! j.contains("tipmass")) read_float("mass", sim.tip_mass);
+    read_float("tipsize", sim.tip_size);
+    read_float("tipforwardangle", sim.tip_forward_angle_deg);
+
+    if (j.contains("gravitydirection")) {
+        const auto& gd = j["gravitydirection"];
+        if (gd.is_array() && gd.size() >= 2) {
+            sim.gravity_direction.x() = gd[0].get<float>();
+            sim.gravity_direction.y() = gd[1].get<float>();
+            sim.gravity_direction.z() = gd.size() >= 3 ? gd[2].get<float>() : 0.0f;
+        } else if (gd.is_string()) {
+            std::istringstream iss(gd.get<std::string>());
+            float gx = 0.0f, gy = -1.0f, gz = 0.0f;
+            if (iss >> gx >> gy) {
+                iss >> gz;
+                sim.gravity_direction = { gx, gy, gz };
+            }
+        }
+        const float glen = sim.gravity_direction.norm();
+        if (glen > 1e-5f) sim.gravity_direction /= glen;
+    }
+
+    read_bool("limitrotation", sim.limit_rotation);
+    read_float("minangle", sim.min_angle_deg);
+    read_float("maxangle", sim.max_angle_deg);
+    read_bool("limittorque", sim.limit_torque);
+    read_float("maxtorque", sim.max_torque);
+    read_bool("interactive", sim.interactive_drag);
+}
+
 void WPPuppet::prepared() {
     for (uint i = 0; i < bones.size(); i++) {
         auto& bone = bones[i];
@@ -88,6 +176,30 @@ void WPPuppet::prepared() {
             bone.world_bind = bones[bone.bind_parent].world_bind * bone.local_bind;
         }
         bone.inv_bind = bone.world_bind.inverse();
+        ParseBoneSimulationJson(bone);
+    }
+    for (uint i = 0; i < bones.size(); i++) {
+        auto& sim = bones[i].simulation;
+        if (sim.tip_size > 0.0f) {
+            sim.effective_tip_size = sim.tip_size;
+        } else {
+            uint child_count = 0;
+            uint only_child  = 0;
+            for (uint c = i + 1; c < bones.size(); ++c) {
+                if (bones[c].bind_parent == i) {
+                    child_count++;
+                    only_child = c;
+                }
+            }
+            if (child_count == 1) {
+                const float d = (bones[only_child].world_bind.translation() -
+                                 bones[i].world_bind.translation())
+                                    .norm();
+                sim.effective_tip_size = d > 1e-3f ? d : 32.0f;
+            } else {
+                sim.effective_tip_size = 32.0f;
+            }
+        }
     }
     for (auto& anim : anims) {
         anim.frame_time = 1.0f / anim.fps;
@@ -216,6 +328,114 @@ std::span<const Eigen::Affine3f> WPPuppet::genFrame(WPPuppetLayer& puppet_layer,
             affine = puppet_layer.m_bone_overrides[i].local_transform;
         }
         affine = parent * affine;
+        if (bone.simulation.mode != Bone::SimulationConfig::Mode::None) {
+            if (puppet_layer.m_bone_physics.size() != bones.size()) {
+                puppet_layer.m_bone_physics.resize(bones.size());
+            }
+            auto&          st           = puppet_layer.m_bone_physics[i];
+            const auto&    sim          = bone.simulation;
+            const float    dt           = static_cast<float>(std::clamp(time, 0.0, 0.05));
+            const Vector3f target_pos   = affine.translation();
+            const float    target_angle = std::atan2(affine.linear()(1, 0), affine.linear()(0, 0));
+            const bool     is_dragged =
+                puppet_layer.m_pointer_down && puppet_layer.m_drag_bone_index == i;
+
+            if (! st.initialized) {
+                st.initialized       = true;
+                st.prev_target_pos   = target_pos;
+                st.prev_target_angle = target_angle;
+            } else if (dt > 1e-6f) {
+                const Vector3f target_vel = (target_pos - st.prev_target_pos) / dt;
+                float          d_angle    = target_angle - st.prev_target_angle;
+                while (d_angle > std::numbers::pi_v<float>) d_angle -= 2.0f * std::numbers::pi_v<float>;
+                while (d_angle < -std::numbers::pi_v<float>) d_angle += 2.0f * std::numbers::pi_v<float>;
+
+                if (sim.physics_translation) {
+                    const float inertia_scale = std::clamp(1.0f - sim.trans_inertia, 0.0f, 1.0f);
+                    Vector3f    accel         = -target_vel * inertia_scale;
+                    if (sim.mode == Bone::SimulationConfig::Mode::Spring) {
+                        accel += -std::max(0.0f, sim.trans_stiffness) * st.trans_offset;
+                    }
+                    if (sim.gravity_enabled) {
+                        accel += sim.gravity_direction * (std::max(0.0f, sim.tip_mass) * 50.0f);
+                    }
+                    if (is_dragged) {
+                        const Vector3f desired_offset =
+                            (puppet_layer.m_pointer_local_pos + puppet_layer.m_drag_grab_offset) -
+                            target_pos;
+                        const float drag_k = std::max(40.0f, sim.trans_stiffness * 4.0f);
+                        accel += (desired_offset - st.trans_offset) * drag_k;
+                    }
+                    st.trans_vel += accel * dt;
+                    st.trans_vel *= std::exp(-std::max(0.0f, sim.trans_friction) * dt);
+                    st.trans_offset += st.trans_vel * dt;
+                    if (sim.max_distance > 0.0f) {
+                        const float dist = st.trans_offset.norm();
+                        if (dist > sim.max_distance) {
+                            st.trans_offset *= (sim.max_distance / dist);
+                            st.trans_vel *= 0.5f;
+                        }
+                    }
+                }
+
+                if (sim.physics_rotation) {
+                    const float inertia_scale = std::clamp(1.0f - sim.rot_inertia, 0.0f, 1.0f);
+                    const float tip_len       = std::max(1.0f, sim.effective_tip_size);
+                    float       torque        = -(d_angle / dt) * inertia_scale;
+                    if (sim.mode == Bone::SimulationConfig::Mode::Spring) {
+                        torque += -std::max(0.0f, sim.rot_stiffness) * st.rot_offset;
+                    }
+                    if (sim.gravity_enabled) {
+                        const float fwd_rad = target_angle + st.rot_offset +
+                                              sim.tip_forward_angle_deg * (std::numbers::pi_v<float> / 180.0f);
+                        const Vector3f tip_dir { std::cos(fwd_rad), std::sin(fwd_rad), 0.0f };
+                        const float    cross_z = tip_dir.x() * sim.gravity_direction.y() -
+                                                 tip_dir.y() * sim.gravity_direction.x();
+                        torque += cross_z * std::max(0.0f, sim.tip_mass) * (50.0f / tip_len);
+                    }
+                    if (is_dragged) {
+                        const Vector3f to_ptr =
+                            (puppet_layer.m_pointer_local_pos + puppet_layer.m_drag_grab_offset) -
+                            (target_pos + st.trans_offset);
+                        if (to_ptr.head<2>().squaredNorm() > 1.0f) {
+                            const float desired_angle = std::atan2(to_ptr.y(), to_ptr.x());
+                            float       err           = desired_angle - (target_angle + st.rot_offset);
+                            while (err > std::numbers::pi_v<float>) err -= 2.0f * std::numbers::pi_v<float>;
+                            while (err < -std::numbers::pi_v<float>) err += 2.0f * std::numbers::pi_v<float>;
+                            torque += err * std::max(25.0f, sim.rot_stiffness * 3.0f);
+                        }
+                    }
+                    if (sim.limit_torque && sim.max_torque > 0.0f) {
+                        torque = std::clamp(torque, -sim.max_torque, sim.max_torque);
+                    }
+                    st.rot_vel += torque * dt;
+                    st.rot_vel *= std::exp(-std::max(0.0f, sim.rot_friction) * dt);
+                    st.rot_offset += st.rot_vel * dt;
+                    if (sim.limit_rotation) {
+                        constexpr float kDeg2Rad = std::numbers::pi_v<float> / 180.0f;
+                        const float     min_rad  = std::min(sim.min_angle_deg, sim.max_angle_deg) * kDeg2Rad;
+                        const float     max_rad  = std::max(sim.min_angle_deg, sim.max_angle_deg) * kDeg2Rad;
+                        if (st.rot_offset < min_rad) {
+                            st.rot_offset = min_rad;
+                            if (st.rot_vel < 0.0f) st.rot_vel = 0.0f;
+                        } else if (st.rot_offset > max_rad) {
+                            st.rot_offset = max_rad;
+                            if (st.rot_vel > 0.0f) st.rot_vel = 0.0f;
+                        }
+                    }
+                }
+
+                st.prev_target_pos   = target_pos;
+                st.prev_target_angle = target_angle;
+            }
+
+            if (sim.physics_translation && st.trans_offset.squaredNorm() > 1e-12f) {
+                affine.pretranslate(st.trans_offset);
+            }
+            if (sim.physics_rotation && std::abs(st.rot_offset) > 1e-7f) {
+                affine.rotate(AngleAxis<float>(st.rot_offset, Vector3f::UnitZ()));
+            }
+        }
         m_bone_model_affines[i] = affine;
     }
 
@@ -475,6 +695,49 @@ bool WPPuppetLayer::SetLocalBoneTransform(usize index, const Eigen::Affine3f& tr
     m_cached_skinning = {};
     m_cached_frame_serial = std::numeric_limits<uint64_t>::max();
     return true;
+}
+
+void WPPuppetLayer::UpdatePointerInput(bool down, const Eigen::Vector3f& local_pos) noexcept {
+    const bool was_down = m_pointer_down;
+    m_pointer_down      = down;
+    m_pointer_local_pos = local_pos;
+    if (! m_puppet) {
+        m_drag_bone_index = WPPuppet::NO_PARENT;
+        return;
+    }
+    if (! down) {
+        m_drag_bone_index = WPPuppet::NO_PARENT;
+        return;
+    }
+    if (! was_down) {
+        uint32_t best_idx  = WPPuppet::NO_PARENT;
+        float    best_dist = std::numeric_limits<float>::max();
+        for (uint32_t i = 0; i < m_puppet->bones.size(); ++i) {
+            const auto& sim = m_puppet->bones[i].simulation;
+            if (sim.mode == WPPuppet::Bone::SimulationConfig::Mode::None || ! sim.interactive_drag) {
+                continue;
+            }
+            const Eigen::Vector3f bone_pos =
+                m_puppet->BoneModelTransform(i).translation();
+            const float grab_radius = std::max(80.0f, sim.effective_tip_size * 1.5f);
+            const float dist        = (bone_pos.head<2>() - local_pos.head<2>()).norm();
+            if (dist <= grab_radius && dist < best_dist) {
+                best_dist = dist;
+                best_idx  = i;
+            }
+        }
+        if (best_idx != WPPuppet::NO_PARENT) {
+            m_drag_bone_index      = best_idx;
+            m_drag_grab_offset     = m_puppet->BoneModelTransform(best_idx).translation() - local_pos;
+            m_drag_grab_offset.z() = 0.0f;
+        }
+    }
+}
+
+void WPPuppetLayer::ResetPhysicsState() noexcept {
+    m_bone_physics.clear();
+    m_drag_bone_index = WPPuppet::NO_PARENT;
+    m_pointer_down    = false;
 }
 
 WPPuppetLayer::WPPuppetLayer(std::shared_ptr<WPPuppet> pup): m_puppet(pup) {}

@@ -300,9 +300,25 @@ void WPShaderValueUpdater::AdvanceAllPuppets() {
 
     for (auto& [addr, nodeData] : m_nodeDataMap) {
         if (!nodeData.puppet_layer.hasPuppet()) continue;
+        auto* node = static_cast<SceneNode*>(addr);
+        if (node != nullptr) {
+            const Eigen::Vector3d mouse_scene {
+                static_cast<double>(m_mousePos[0]) * static_cast<double>(m_scene->ortho[0]),
+                (1.0 - static_cast<double>(m_mousePos[1])) * static_cast<double>(m_scene->ortho[1]),
+                0.0,
+            };
+            node->UpdateTrans();
+            const Eigen::Matrix4d model = node->ModelTrans();
+            Eigen::Vector3f       local_mouse = mouse_scene.cast<float>();
+            if (std::abs(model.determinant()) > 1e-9) {
+                const Eigen::Vector4d inv = model.inverse() *
+                                            Eigen::Vector4d(mouse_scene.x(), mouse_scene.y(), 0.0, 1.0);
+                local_mouse = inv.head<3>().cast<float>();
+            }
+            nodeData.puppet_layer.UpdatePointerInput(m_scene->cursorLeftDown, local_mouse);
+        }
         nodeData.puppet_layer.AdvanceIfNeeded(frame_time, m_puppet_frame_serial);
         advanced.push_back(static_cast<SceneNode*>(addr));
-        auto* node = static_cast<SceneNode*>(addr);
         if (node && node->Mesh())
             nodeData.puppet_layer.ApplyMorphs(*node->Mesh(), nodeData.puppet_vertex_offset);
 
