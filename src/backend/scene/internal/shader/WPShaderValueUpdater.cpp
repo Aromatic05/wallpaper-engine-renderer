@@ -365,6 +365,8 @@ void WPShaderValueUpdater::InitUniforms(SceneNode* pNode, const ExistsUniformOp&
     info.has_LP               = existsOp(G_LP);
     info.has_model_LCP        = IsModelRenderNode(pNode) && existsOp(G_LCP);
     info.has_LCR              = IsModelRenderNode(pNode) && existsOp(G_LCR);
+    info.has_LIGHTING_V1      = existsOp(G_LIGHT_DIR_DIR) || existsOp(G_LIGHT_DIR_SHADOW_VP0) ||
+                                existsOp(G_LIGHT_SPOT_POS);
     info.has_EYE_POSITION     = IsModelRenderNode(pNode) && existsOp(G_EYE_POSITION);
     info.has_VIEWUP           = IsModelRenderNode(pNode) && existsOp(G_VIEWUP);
     info.has_VIEWRIGHT        = IsModelRenderNode(pNode) && existsOp(G_VIEWRIGHT);
@@ -842,6 +844,7 @@ void WPShaderValueUpdater::UpdateUniforms(SceneNode* pNode, sprite_map_t& sprite
         uint                  i = 0;
         for (auto& l : m_scene->lights) {
             if (i == 4) break;
+            if (info.has_LIGHTING_V1 && l->type() != SceneLight::Type::Point) continue;
             assert(l->node() != nullptr);
             l->node()->UpdateTrans();
             const auto modelTrans = l->node()->ModelTrans();
@@ -866,6 +869,99 @@ void WPShaderValueUpdater::UpdateUniforms(SceneNode* pNode, sprite_map_t& sprite
         if (info.has_LP) updateOp(G_LP, lights);
         if (info.has_LP || info.has_model_LCP) updateOp(G_LCP, lights_color);
         if (info.has_LCR) updateOp(G_LCR, lights_color_radius);
+    }
+
+    if (info.has_LIGHTING_V1) {
+        auto& shadow = m_scene->shadowState;
+        shadow.has_directional   = false;
+        shadow.has_spot          = false;
+        shadow.directional_color = Eigen::Vector3f::Zero();
+        shadow.spot_color_radius = Eigen::Vector4f { 0.0f, 0.0f, 0.0f, 0.0f };
+        const SceneLight* dir_light  = nullptr;
+        const SceneLight* spot_light = nullptr;
+        for (const auto& l : m_scene->lights) {
+            if (l->node() != nullptr && ! l->node()->Visible()) continue;
+            if (l->type() == SceneLight::Type::Directional && dir_light == nullptr) {
+                dir_light = l.get();
+            } else if (l->type() == SceneLight::Type::Spot && spot_light == nullptr) {
+                spot_light = l.get();
+            }
+        }
+        if (dir_light != nullptr) {
+            shadow.has_directional   = true;
+            shadow.directional_dir   = dir_light->worldDirection();
+            shadow.directional_color = dir_light->colorIntensity();
+            const SceneCamera* shadow_cam = m_scene->activeCamera;
+            if (dir_light->castShadow() && shadow_cam != nullptr) {
+                shadow.cascade_vp = ComputeDirectionalShadowCascades(
+                    shadow_cam->GetViewMatrix(),
+                    shadow_cam->GetViewProjectionMatrix() * shadow_cam->GetViewMatrix().inverse(),
+                    shadow.directional_dir,
+                    dir_light->cascadeDistances(),
+                    shadow.atlas_size / 2);
+            }
+        }
+        if (spot_light != nullptr && spot_light->node() != nullptr) {
+            shadow.has_spot = true;
+            spot_light->node()->UpdateTrans();
+            const auto mt   = spot_light->node()->ModelTrans();
+            shadow.spot_pos = { static_cast<float>(mt(0, 3)),
+                                static_cast<float>(mt(1, 3)),
+                                static_cast<float>(mt(2, 3)) };
+            shadow.spot_dir = spot_light->worldDirection();
+            const auto c    = spot_light->colorIntensity();
+            shadow.spot_color_radius = { c.x(), c.y(), c.z(), spot_light->radius() };
+            constexpr float kDeg2Rad = 0.017453292519943295f;
+            const float     cos_in   = std::cos(spot_light->coneInnerDeg() * kDeg2Rad);
+            const float     cos_out  = std::cos(spot_light->coneOuterDeg() * kDeg2Rad);
+            shadow.spot_cone         = { cos_in,
+                                         std::min(cos_in - 0.001f, cos_out),
+                                         spot_light->exponent(),
+                                         spot_light->cookieTexture().empty() ? 0.0f : 1.0f };
+            shadow.spot_vp           = ComputeSpotLightViewProjection(
+                shadow.spot_pos, shadow.spot_dir, spot_light->coneOuterDeg(), spot_light->radius());
+        }
+        updateOp(G_LIGHT_DIR_DIR,
+                 std::array<float, 3> { shadow.directional_dir.x(),
+                                        shadow.directional_dir.y(),
+                                        shadow.directional_dir.z() });
+        updateOp(G_LIGHT_DIR_COLOR,
+                 std::array<float, 3> { shadow.directional_color.x(),
+                                        shadow.directional_color.y(),
+                                        shadow.directional_color.z() });
+        updateOp(G_LIGHT_DIR_SHADOW_VP0, ShaderValue::fromMatrix(shadow.cascade_vp[0]));
+        updateOp(G_LIGHT_DIR_SHADOW_VP1, ShaderValue::fromMatrix(shadow.cascade_vp[1]));
+        updateOp(G_LIGHT_DIR_SHADOW_VP2, ShaderValue::fromMatrix(shadow.cascade_vp[2]));
+        updateOp(G_LIGHT_DIR_SHADOW_ATLAS0,
+                 std::array<float, 4> { shadow.atlas_transforms[0].x(),
+                                        shadow.atlas_transforms[0].y(),
+                                        shadow.atlas_transforms[0].z(),
+                                        shadow.atlas_transforms[0].w() });
+        updateOp(G_LIGHT_DIR_SHADOW_ATLAS1,
+                 std::array<float, 4> { shadow.atlas_transforms[1].x(),
+                                        shadow.atlas_transforms[1].y(),
+                                        shadow.atlas_transforms[1].z(),
+                                        shadow.atlas_transforms[1].w() });
+        updateOp(G_LIGHT_DIR_SHADOW_ATLAS2,
+                 std::array<float, 4> { shadow.atlas_transforms[2].x(),
+                                        shadow.atlas_transforms[2].y(),
+                                        shadow.atlas_transforms[2].z(),
+                                        shadow.atlas_transforms[2].w() });
+        updateOp(G_LIGHT_SPOT_POS,
+                 std::array<float, 3> { shadow.spot_pos.x(), shadow.spot_pos.y(), shadow.spot_pos.z() });
+        updateOp(G_LIGHT_SPOT_DIR,
+                 std::array<float, 3> { shadow.spot_dir.x(), shadow.spot_dir.y(), shadow.spot_dir.z() });
+        updateOp(G_LIGHT_SPOT_COLOR_RADIUS,
+                 std::array<float, 4> { shadow.spot_color_radius.x(),
+                                        shadow.spot_color_radius.y(),
+                                        shadow.spot_color_radius.z(),
+                                        shadow.spot_color_radius.w() });
+        updateOp(G_LIGHT_SPOT_CONE,
+                 std::array<float, 4> { shadow.spot_cone.x(),
+                                        shadow.spot_cone.y(),
+                                        shadow.spot_cone.z(),
+                                        shadow.spot_cone.w() });
+        updateOp(G_LIGHT_SPOT_VP, ShaderValue::fromMatrix(shadow.spot_vp));
     }
 }
 

@@ -116,3 +116,16 @@ inline uint32_t ParseLinkTex(const std::string_view name) {
 inline std::string GenLinkTex(idx id) { return std::string(SpecTex_Link) + std::to_string(id); }
 
 } // namespace wallpaper
+constexpr std::string_view G_LIGHT_DIR_DIR { "g_LightDirectionalDir" };
+constexpr std::string_view G_LIGHT_DIR_COLOR { "g_LightDirectionalColor" };
+constexpr std::string_view G_LIGHT_DIR_SHADOW_VP0 { "g_LightDirectionalShadowVP0" };
+constexpr std::string_view G_LIGHT_DIR_SHADOW_VP1 { "g_LightDirectionalShadowVP1" };
+constexpr std::string_view G_LIGHT_DIR_SHADOW_VP2 { "g_LightDirectionalShadowVP2" };
+constexpr std::string_view G_LIGHT_DIR_SHADOW_ATLAS0 { "g_LightDirectionalShadowAtlas0" };
+constexpr std::string_view G_LIGHT_DIR_SHADOW_ATLAS1 { "g_LightDirectionalShadowAtlas1" };
+constexpr std::string_view G_LIGHT_DIR_SHADOW_ATLAS2 { "g_LightDirectionalShadowAtlas2" };
+constexpr std::string_view G_LIGHT_SPOT_POS { "g_LightSpotPos" };
+constexpr std::string_view G_LIGHT_SPOT_DIR { "g_LightSpotDir" };
+constexpr std::string_view G_LIGHT_SPOT_COLOR_RADIUS { "g_LightSpotColorRadius" };
+constexpr std::string_view G_LIGHT_SPOT_CONE { "g_LightSpotCone" };
+constexpr std::string_view G_LIGHT_SPOT_VP { "g_LightSpotVP" };
