@@ -1,4 +1,5 @@
 #pragma once
+#include <array>
 #include <cstdint>
 #include <unordered_map>
 #include <string>
@@ -37,6 +38,9 @@ struct WPSoundObject {
     bool                     startsilent { false };
     bool                     blockalign { false };
     bool                     spatialization { false };
+    std::array<float, 3>     origin { 0.0f, 0.0f, 0.0f };
+    float                    mindistance { 0.0f };
+    float                    maxdistance { 1000.0f };
     std::string              queuemode;
     VisibleBinding           visible_binding;
     std::string              name;
@@ -60,6 +64,9 @@ struct WPSoundObject {
         GET_JSON_NAME_VALUE_NOWARN(json, "startsilent", startsilent);
         GET_JSON_NAME_VALUE_NOWARN(json, "blockalign", blockalign);
         GET_JSON_NAME_VALUE_NOWARN(json, "spatialization", spatialization);
+        GET_JSON_NAME_VALUE_NOWARN(json, "origin", origin);
+        GET_JSON_NAME_VALUE_NOWARN(json, "mindistance", mindistance);
+        GET_JSON_NAME_VALUE_NOWARN(json, "maxdistance", maxdistance);
         GET_JSON_NAME_VALUE_NOWARN(json, "queuemode", queuemode);
         if (json.contains("visible") && json.at("visible").is_object()) {
             const auto& visible_json = json.at("visible");

@@ -6,7 +6,9 @@
 #include "core/Random.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <limits>
+#include <numbers>
 #include <string>
 #include <string_view>
 
@@ -31,6 +33,32 @@ WPSoundPlaybackPolicy WPSoundParser::ResolvePlaybackPolicy(
     return { .autoplay = autoplay, .mode = authored_mode };
 }
 
+WPSoundSpatialGains WPSoundParser::ComputeSpatialGains(const std::array<float, 3>& source_pos,
+                                                       const std::array<float, 3>& listener_pos,
+                                                       float                       min_distance,
+                                                       float                       max_distance) {
+    const float dx   = source_pos[0] - listener_pos[0];
+    const float dy   = source_pos[1] - listener_pos[1];
+    const float dz   = source_pos[2] - listener_pos[2];
+    const float dist = std::sqrt(dx * dx + dy * dy + dz * dz);
+    const float lo   = std::max(0.0f, min_distance);
+    const float hi   = std::max(lo + 1.0f, max_distance);
+    float       attenuation = 1.0f;
+    if (dist > lo) {
+        const float t = std::clamp((dist - lo) / (hi - lo), 0.0f, 1.0f);
+        attenuation   = 1.0f - t;
+    }
+    // Equal-power stereo panning across [-1, 1] horizontal span.
+    const float pan   = std::clamp(dx / hi, -1.0f, 1.0f);
+    const float angle = (pan + 1.0f) * 0.25f * std::numbers::pi_v<float>;
+    // Normalize so center pan (angle = pi/4) yields 1.0 on both channels before attenuation.
+    const float norm = std::numbers::sqrt2_v<float>;
+    return {
+        .left  = std::clamp(std::cos(angle) * norm * attenuation, 0.0f, 1.0f),
+        .right = std::clamp(std::sin(angle) * norm * attenuation, 0.0f, 1.0f),
+    };
+}
+
 static const char* PlaybackModeName(WPSoundPlaybackMode mode) {
     switch (mode) {
     case WPSoundPlaybackMode::Single: return "single";
@@ -46,6 +74,8 @@ public:
         float        maxtime { 10.0f };
         float        mintime { 0.0f };
         float        volume { 1.0f };
+        float        left_gain { 1.0f };
+        float        right_gain { 1.0f };
         WPSoundPlaybackMode mode { WPSoundPlaybackMode::Loop };
     };
     WPSoundStream(const std::vector<std::string>& paths, fs::VFS& vfs, Config c)
@@ -91,9 +121,19 @@ public:
         // volume
         {
             float*     pData_float = static_cast<float*>(pData);
-            const auto num         = frameReads * m_desc.channels;
-            for (uint i = 0; i < num; i++, pData_float++) {
-                (*pData_float) *= m_config.volume;
+            if (m_desc.channels == 2) {
+                const float lg = m_config.volume * m_config.left_gain;
+                const float rg = m_config.volume * m_config.right_gain;
+                for (uint64_t f = 0; f < frameReads; ++f) {
+                    pData_float[f * 2] *= lg;
+                    pData_float[f * 2 + 1] *= rg;
+                }
+            } else {
+                const float gain = m_config.volume * 0.5f * (m_config.left_gain + m_config.right_gain);
+                const auto  num  = frameReads * m_desc.channels;
+                for (uint i = 0; i < num; i++, pData_float++) {
+                    (*pData_float) *= gain;
+                }
             }
         }
         return frameReads;
@@ -187,12 +227,19 @@ private:
 
 audio::SoundHandle WPSoundParser::Parse(const wpscene::WPSoundObject& obj, fs::VFS& vfs,
                                         audio::SoundManager& sm, bool autoplay,
-                                        bool force_audio_loop) {
+                                        bool force_audio_loop,
+                                        const std::array<float, 3>& listener_pos) {
     const auto policy = ResolvePlaybackPolicy(obj, autoplay, force_audio_loop);
-    WPSoundStream::Config config { .maxtime = obj.maxtime,
-                                   .mintime = obj.mintime,
-                                   .volume  = 1.0f,
-                                   .mode    = policy.mode };
+    WPSoundSpatialGains spatial {};
+    if (obj.spatialization) {
+        spatial = ComputeSpatialGains(obj.origin, listener_pos, obj.mindistance, obj.maxdistance);
+    }
+    WPSoundStream::Config config { .maxtime    = obj.maxtime,
+                                   .mintime    = obj.mintime,
+                                   .volume     = 1.0f,
+                                   .left_gain  = spatial.left,
+                                   .right_gain = spatial.right,
+                                   .mode       = policy.mode };
 
     auto ss = std::make_unique<WPSoundStream>(obj.sound, vfs, config);
     const auto handle = sm.MountStream(std::move(ss), obj.volume, policy.autoplay);
