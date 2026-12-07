@@ -289,14 +289,28 @@ void CefWebBrowserHost::SetFrameRate(int fps) {
     if (! impl_) return;
     if (fps <= 0 || ! impl_->client) return;
     auto b = impl_->client->GetBrowser();
-    if (b && b->GetHost()) b->GetHost()->SetWindowlessFrameRate(fps);
+    if (! b) return;
+    if (b->GetHost()) b->GetHost()->SetWindowlessFrameRate(fps);
+    if (auto frame = b->GetMainFrame()) {
+        auto snippet = BuildApplyGeneralPropertiesSnippet(fps);
+        if (! snippet.empty()) {
+            frame->ExecuteJavaScript(snippet, "wallpaper://internal/apply_general_properties.js", 0);
+        }
+    }
 }
 
 void CefWebBrowserHost::SetPaused(bool paused) {
     if (! impl_) return;
     if (! impl_->client) return;
     auto b = impl_->client->GetBrowser();
-    if (b && b->GetHost()) b->GetHost()->WasHidden(paused);
+    if (! b) return;
+    if (b->GetHost()) b->GetHost()->WasHidden(paused);
+    if (auto frame = b->GetMainFrame()) {
+        auto snippet = BuildSetPausedSnippet(paused);
+        if (! snippet.empty()) {
+            frame->ExecuteJavaScript(snippet, "wallpaper://internal/set_paused.js", 0);
+        }
+    }
 }
 
 void CefWebBrowserHost::ApplyUserProperty(std::string_view key, std::string_view value_json) {
