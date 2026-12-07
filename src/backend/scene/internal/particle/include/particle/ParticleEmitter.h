@@ -29,6 +29,7 @@ struct ParticleInfo {
     bool                                  world_space { false };
     double                                time;
     double                                time_pass;
+    const Particle*                       event_parent { nullptr };
 };
 
 struct ParticleInitInfo {
@@ -38,6 +39,7 @@ struct ParticleInitInfo {
     double                                duration { 0.0 };
     std::span<const ParticleControlpoint> controlpoints;
     uint64_t                              sequence { 0 };
+    const Particle*                       event_parent { nullptr };
 };
 
 using ParticleInitOp = std::function<void(Particle&, const ParticleInitInfo&)>;
@@ -46,7 +48,8 @@ using ParticleOperatorOp = std::function<void(const ParticleInfo&)>;
 
 using ParticleEmittOp =
     std::function<void(std::vector<Particle>&, std::vector<ParticleInitOp>&,
-                       std::span<const ParticleControlpoint>, uint32_t maxcount, double timepass)>;
+                       std::span<const ParticleControlpoint>, uint32_t maxcount, double timepass,
+                       const Particle* event_parent)>;
 
 struct ParticleBoxEmitterArgs {
     std::array<float, 3> directions;

@@ -101,7 +101,8 @@ ParticleEmittOp ParticleBoxEmitterArgs::MakeEmittOp(ParticleBoxEmitterArgs a) {
                                 std::vector<ParticleInitOp>& inis,
                                 std::span<const ParticleControlpoint> controlpoints,
                                 u32                          maxcount,
-                                double                       timepass) mutable {
+                                double                       timepass,
+                                const Particle*              event_parent) mutable {
         timer += timepass;
         auto GenBox = [&]() {
             Eigen::Vector3d pos;
@@ -128,6 +129,7 @@ ParticleEmittOp ParticleBoxEmitterArgs::MakeEmittOp(ParticleBoxEmitterArgs a) {
             init_info.duration      = 1.0f / a.emitSpeed;
             init_info.controlpoints = controlpoints;
             init_info.sequence      = sequence++;
+            init_info.event_parent  = event_parent;
             return Spwan(GenBox, inis, init_info);
         });
     };
@@ -144,7 +146,8 @@ ParticleEmittOp ParticleSphereEmitterArgs::MakeEmittOp(ParticleSphereEmitterArgs
                                 std::vector<ParticleInitOp>& inis,
                                 std::span<const ParticleControlpoint> controlpoints,
                                 u32                          maxcount,
-                                double                       timepass) mutable {
+                                double                       timepass,
+                                const Particle*              event_parent) mutable {
         timer += timepass;
         auto GenSphere = [&]() {
             auto   p = Particle();
@@ -176,6 +179,7 @@ ParticleEmittOp ParticleSphereEmitterArgs::MakeEmittOp(ParticleSphereEmitterArgs
             init_info.duration      = 1.0f / a.emitSpeed;
             init_info.controlpoints = controlpoints;
             init_info.sequence      = sequence++;
+            init_info.event_parent  = event_parent;
             return Spwan(GenSphere, inis, init_info);
         });
     };

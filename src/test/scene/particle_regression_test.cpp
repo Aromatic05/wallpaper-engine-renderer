@@ -315,7 +315,7 @@ int main() {
         auto subsystem = MakeSubsystem(scene, ParticleSubSystem::SpawnType::STATIC);
         double simulated = 0;
         int emitter_calls = 0;
-        subsystem->AddEmitter([&](auto&, auto&, auto, uint32_t, double dt) {
+        subsystem->AddEmitter([&](auto&, auto&, auto, uint32_t, double dt, const Particle*) {
             simulated += dt;
             ++emitter_calls;
         });
@@ -620,6 +620,87 @@ int main() {
             .time_pass     = 0.1,
         });
         assert(Near(remap_particles[0].size, 30.0f));
+    }
+    {
+        // Inherit value from event (initializer + operator) and collisionquad operator.
+        std::array<wallpaper::ParticleControlpoint, 8> cps {};
+        wpscene::ParticleInstanceoverride   over;
+
+        Particle parent_p;
+        parent_p.color    = { 0.25f, 0.5f, 0.75f };
+        parent_p.alpha    = 0.6f;
+        parent_p.size     = 40.0f;
+        parent_p.velocity = { 10.0f, -20.0f, 0.0f };
+
+        auto inherit_init_color = WPParticleParser::genParticleInitOp(
+            nlohmann::json { { "name", "inheritinitialvaluefromevent" },
+                             { "operation", "setcolor" } });
+        auto inherit_init_size = WPParticleParser::genParticleInitOp(
+            nlohmann::json { { "name", "inheritinitialvaluefromevent" },
+                             { "operation", "multiplysize" },
+                             { "scale", 0.5f } });
+        Particle child_p;
+        child_p.size      = 2.0f;
+        child_p.init.size = 2.0f;
+        wallpaper::ParticleInitInfo init_info {
+            .duration      = 0.1,
+            .controlpoints = cps,
+            .sequence      = 0,
+            .event_parent  = &parent_p,
+        };
+        inherit_init_color(child_p, init_info);
+        inherit_init_size(child_p, init_info);
+        assert(Near(child_p.color.x(), 0.25f) && Near(child_p.color.y(), 0.5f) &&
+               Near(child_p.color.z(), 0.75f));
+        assert(Near(child_p.init.color.x(), 0.25f));
+        // 2.0 * (40.0 * 0.5) = 40.0
+        assert(Near(child_p.size, 40.0f));
+        assert(Near(child_p.init.size, 40.0f));
+
+        // Operator continuously tracks parent particle changes.
+        parent_p.color = { 0.9f, 0.1f, 0.2f };
+        auto inherit_op = WPParticleParser::genParticleOperatorOp(
+            nlohmann::json { { "name", "inheritvaluefromevent" },
+                             { "channel", "color" },
+                             { "operation", "replace" } },
+            over);
+        std::vector<Particle> child_vec { child_p };
+        inherit_op(wallpaper::ParticleInfo {
+            .particles     = child_vec,
+            .controlpoints = cps,
+            .time          = 0.0,
+            .time_pass     = 0.1,
+            .event_parent  = &parent_p,
+        });
+        assert(Near(child_vec[0].color.x(), 0.9f) && Near(child_vec[0].color.y(), 0.1f) &&
+               Near(child_vec[0].color.z(), 0.2f));
+
+        // collisionquad: hits particle inside quad bounds, ignores particle outside bounds.
+        auto quad_op = WPParticleParser::genParticleOperatorOp(
+            nlohmann::json { { "name", "collisionquad" },
+                             { "origin", { 0.0f, 0.0f, 0.0f } },
+                             { "size", { 100.0f, 100.0f } },
+                             { "plane", { 0.0f, 1.0f, 0.0f } },
+                             { "bounce", 0.5f },
+                             { "behavior", "bounce" } },
+            over);
+        std::vector<Particle> quad_particles(2);
+        // Inside [-50, 50] x [-50, 50] on XZ plane, slightly below y=0 moving downward.
+        quad_particles[0].position = { 10.0f, -2.0f, 5.0f };
+        quad_particles[0].velocity = { 0.0f, -20.0f, 0.0f };
+        // Outside quad X bounds (x = 80 > 50): should pass through untouched.
+        quad_particles[1].position = { 80.0f, -2.0f, 5.0f };
+        quad_particles[1].velocity = { 0.0f, -20.0f, 0.0f };
+        quad_op(wallpaper::ParticleInfo {
+            .particles     = quad_particles,
+            .controlpoints = cps,
+            .time          = 0.0,
+            .time_pass     = 0.1,
+        });
+        assert(Near(quad_particles[0].position.y(), 0.0f));
+        assert(Near(quad_particles[0].velocity.y(), 10.0f));
+        assert(Near(quad_particles[1].position.y(), -2.0f));
+        assert(Near(quad_particles[1].velocity.y(), -20.0f));
     }
     return 0;
 }
