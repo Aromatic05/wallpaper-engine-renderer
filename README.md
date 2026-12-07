@@ -88,7 +88,8 @@ cmake --build build-check -j2 --target sceneviewer
 - [x] Off-screen rendering (OSR) via DMA-BUF shared texture (Linux `x86_64`)
 - [x] `wallpaperPropertyListener` (`applyUserProperties`, `applyGeneralProperties`, `setPaused`, including late listener assignment replay)
 - [x] `wallpaperRegisterAudioListener` (64-bin stereo spectrum)
+- [x] `wallpaperRegisterMedia*Listener` (MPRIS status, properties, playback, and thumbnail colors)
 - [x] Pointer/keyboard input forwarding, pause/resume, and volume
 - [x] WebGL `mediump`/`lowp` → `highp` shader precision promotion on narrow GLES contexts & CEF 156+ AMD DCC guard
-- [ ] `userDirectoryFiles*` and `wallpaperRegisterMedia*Listener`
+- [ ] `userDirectoryFiles*`
 - [ ] Automatic CPU `OnPaint` fallback when GPU lacks DRM modifier support
