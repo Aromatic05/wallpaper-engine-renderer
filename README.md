@@ -51,14 +51,12 @@ cmake --build build-check -j2 --target sceneviewer
 - [x] Audio
   - [x] Loop / Random / Queue playback
   - [x] Audio visualization (64-bin stereo FFT spectrum)
-  - [ ] 3D Spatial audio (`spatialization`)
+  - [x] 3D Spatial audio (`spatialization`: equal-power stereo panning & distance attenuation)
 - [x] Particle System
   - [x] Renderers (Sprite, Rope, Spritetrail; `ropetrail` currently maps to `spritetrail`)
-  - [x] Emitters (Box, Sphere, Warmup)
-  - [ ] Layer Image Emitter (`layerimage`)
+  - [x] Emitters (3/3: Box, Sphere, Layer Image `layerimage`, Warmup)
   - [x] Initializers (16/16: all official initializers incl. HSV color random, Color list, Position offset random, Position between CPs, Inherit CP velocity, Remap initial value, Inherit value from event)
-  - [x] Operators (23/24: incl. Boids, Cap velocity, Maintain distance to/between CPs, Reduce movement near CP, Remap value, Inherit value from event, Vortex v2, Collision plane/sphere/bounds/quad)
-  - [ ] Remaining Operator (`collisionmodel`)
+  - [x] Operators (24/24: all official operators incl. Boids, Cap velocity, Maintain distance to/between CPs, Reduce movement near CP, Remap value, Inherit value from event, Vortex v2, Collision plane/sphere/bounds/quad/model)
   - [x] Control Points & Mouse Follow
   - [x] Children emitters
   - [x] Audio Response
@@ -73,7 +71,8 @@ cmake --build build-check -j2 --target sceneviewer
   - [ ] Interactive puppet warps & translation springs
   - [ ] Bone physics simulation
 - [x] SceneScript (QuickJS: `engine`, `thisScene`, `thisLayer`, `shared`, `localStorage`, `WEMath`/`WEColor`/`WEVector`, `Mat3`/`Mat4`, MPRIS incl. `mediaStatusChanged`, audio buffers)
-  - [ ] `mediaTimelineChanged`, `IModelData`, `IVideoTexture`
+  - [x] `mediaTimelineChanged` (`position` / `duration`)
+  - [ ] `IModelData`, `IVideoTexture`
 - [x] User Properties (live in-place updates)
 
 ### Video renderer
@@ -91,5 +90,5 @@ cmake --build build-check -j2 --target sceneviewer
 - [x] `wallpaperRegisterMedia*Listener` (MPRIS status, properties, playback, and thumbnail colors)
 - [x] Pointer/keyboard input forwarding, pause/resume, and volume
 - [x] WebGL `mediump`/`lowp` → `highp` shader precision promotion on narrow GLES contexts & CEF 156+ AMD DCC guard
-- [ ] `userDirectoryFiles*`
+- [x] `userDirectoryFilesAddedOrChanged` / `userDirectoryFilesRemoved` (with directory property scan & late-listener replay)
 - [ ] Automatic CPU `OnPaint` fallback when GPU lacks DRM modifier support
