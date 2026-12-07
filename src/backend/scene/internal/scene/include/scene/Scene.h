@@ -15,6 +15,7 @@
 #include "SceneRenderTarget.h"
 #include "SceneNode.h"
 #include "SceneLight.hpp"
+#include "SceneShadowCascades.hpp"
 #include "WPTextLayer.hpp"
 #include "WPUserProperties.hpp"
 
@@ -159,6 +160,8 @@ public:
     std::unordered_map<std::string, std::vector<std::string>>     linkedCameras;
 
     std::vector<std::unique_ptr<SceneLight>> lights;
+    std::string                              lightCookieTexture;
+    SceneShadowState                         shadowState;
 
     std::shared_ptr<SceneNode>           sceneGraph;
     std::unique_ptr<IShaderValueUpdater> shaderValueUpdater;
