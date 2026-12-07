@@ -516,5 +516,110 @@ int main() {
         });
         assert(Near(wrap_particles[0].position.x(), -8.0f));
     }
+
+    // P1 batch 2: remapinitialvalue, inheritcontrolpointvelocity,
+    // maintaindistancebetweencontrolpoints, boids, remapvalue.
+    {
+        std::vector<wallpaper::ParticleControlpoint> cps(2);
+        cps[0].offset = { 0.0, 0.0, 0.0 };
+        cps[1].offset = { 100.0, 0.0, 0.0 };
+
+        auto remap_init = WPParticleParser::genParticleInitOp(nlohmann::json {
+            { "name", "remapinitialvalue" },
+            { "source", "size" },
+            { "target", "alpha" },
+            { "sourcemin", 10.0f },
+            { "sourcemax", 20.0f },
+            { "targetmin", 0.2f },
+            { "targetmax", 0.8f },
+        });
+        Particle p_remap {};
+        p_remap.size = 15.0f;
+        wallpaper::ParticleInitInfo init_info {
+            .duration      = 0.0,
+            .controlpoints = cps,
+            .sequence      = 0,
+        };
+        remap_init(p_remap, init_info);
+        assert(Near(p_remap.alpha, 0.5f));
+
+        auto inherit_cp = WPParticleParser::genParticleInitOp(nlohmann::json {
+            { "name", "inheritcontrolpointvelocity" },
+            { "controlpoint", 0 },
+            { "scale", 0.5f },
+        });
+        Particle p_cp0 {}, p_cp1 {};
+        inherit_cp(p_cp0, init_info);
+        cps[0].offset      = { 20.0, 0.0, 0.0 };
+        init_info.duration = 0.5;
+        inherit_cp(p_cp1, init_info);
+        // CP moved +20 in 0.5s => velocity +40, scaled by 0.5 => +20.
+        assert(Near(p_cp1.velocity.x(), 20.0f));
+
+        wpscene::ParticleInstanceoverride over;
+        cps[0].offset = { 0.0, 0.0, 0.0 };
+        cps[1].offset = { 100.0, 0.0, 0.0 };
+        auto between_dist_op = WPParticleParser::genParticleOperatorOp(
+            nlohmann::json { { "name", "maintaindistancebetweencontrolpoints" },
+                             { "controlpointstart", 0 },
+                             { "controlpointend", 1 },
+                             { "distancemin", 10.0f },
+                             { "distancemax", 30.0f },
+                             { "strength", 1.0f } },
+            over);
+        std::vector<Particle> seg_particles(2);
+        seg_particles[0].position = { 50.0f, 60.0f, 0.0f };
+        seg_particles[1].position = { 50.0f, 2.0f, 0.0f };
+        between_dist_op(wallpaper::ParticleInfo {
+            .particles     = seg_particles,
+            .controlpoints = cps,
+            .time          = 0.0,
+            .time_pass     = 0.1,
+        });
+        assert(Near(seg_particles[0].position.y(), 30.0f));
+        assert(Near(seg_particles[1].position.y(), 10.0f));
+
+        auto boids_op = WPParticleParser::genParticleOperatorOp(
+            nlohmann::json { { "name", "boids" },
+                             { "distancemin", 20.0f },
+                             { "distancemax", 100.0f },
+                             { "separation", 1.0f },
+                             { "alignment", 0.0f },
+                             { "cohesion", 0.0f },
+                             { "strength", 50.0f },
+                             { "maxspeed", 100.0f } },
+            over);
+        std::vector<Particle> boids_particles(2);
+        boids_particles[0].position = { 0.0f, 0.0f, 0.0f };
+        boids_particles[1].position = { 5.0f, 0.0f, 0.0f };
+        boids_op(wallpaper::ParticleInfo {
+            .particles     = boids_particles,
+            .controlpoints = cps,
+            .time          = 0.0,
+            .time_pass     = 0.2,
+        });
+        // Too close (< 20): particle 0 separates toward -X, particle 1 toward +X.
+        assert(boids_particles[0].velocity.x() < -5.0f);
+        assert(boids_particles[1].velocity.x() > 5.0f);
+
+        auto remap_op = WPParticleParser::genParticleOperatorOp(
+            nlohmann::json { { "name", "remapvalue" },
+                             { "source", "speed" },
+                             { "target", "size" },
+                             { "sourcemin", 0.0f },
+                             { "sourcemax", 100.0f },
+                             { "targetmin", 10.0f },
+                             { "targetmax", 50.0f } },
+            over);
+        std::vector<Particle> remap_particles(1);
+        remap_particles[0].velocity = { 50.0f, 0.0f, 0.0f };
+        remap_op(wallpaper::ParticleInfo {
+            .particles     = remap_particles,
+            .controlpoints = cps,
+            .time          = 0.0,
+            .time_pass     = 0.1,
+        });
+        assert(Near(remap_particles[0].size, 30.0f));
+    }
     return 0;
 }
