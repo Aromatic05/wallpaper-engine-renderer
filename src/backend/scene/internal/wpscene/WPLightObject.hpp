@@ -28,6 +28,15 @@ public:
     std::string          light;
     float                radius { 1000.0f };
     float                intensity { 1.0f };
+    float                exponent { 2.0f };
+    float                coneinner { 20.0f };
+    float                coneouter { 30.0f };
+    bool                 castshadow { false };
+    float                cascadedistance0 { 3.0f };
+    float                cascadedistance1 { 10.0f };
+    float                cascadedistance2 { 100.0f };
+    float                lightsourcesize { 0.0f };
+    std::string          cookie;
     bool                 visible { true };
     VisibleBinding       visible_binding;
     int32_t              parent { 0 };
