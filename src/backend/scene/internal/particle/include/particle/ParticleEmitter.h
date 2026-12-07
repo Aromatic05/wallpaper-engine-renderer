@@ -84,4 +84,29 @@ struct ParticleSphereEmitterArgs {
     static ParticleEmittOp MakeEmittOp(ParticleSphereEmitterArgs);
 };
 
+struct ParticleLayerImageEmitterArgs {
+    struct Sample {
+        std::array<float, 2> position { 0.0f, 0.0f };
+        std::array<float, 3> color { 1.0f, 1.0f, 1.0f };
+        float                alpha { 1.0f };
+    };
+    std::array<float, 3> directions { 1.0f, 1.0f, 0.0f };
+    std::array<float, 2> size { 256.0f, 256.0f };
+    std::array<float, 3> origin { 0.0f, 0.0f, 0.0f };
+    std::array<float, 3> randomOffsetMin { 0.0f, 0.0f, 0.0f };
+    std::array<float, 3> randomOffsetMax { 0.0f, 0.0f, 0.0f };
+    float                emitSpeed { 5.0f };
+    float                alphaThreshold { 0.1f };
+    i32                  controlpoint { 0 };
+    bool                 one_per_frame { false };
+    bool                 sort { false };
+    bool                 inheritColor { true };
+    u32                  instantaneous { 0 };
+    float                minSpeed { 0.0f };
+    float                maxSpeed { 0.0f };
+    std::vector<Sample>  samples;
+
+    static ParticleEmittOp MakeEmittOp(ParticleLayerImageEmitterArgs);
+};
+
 } // namespace wallpaper

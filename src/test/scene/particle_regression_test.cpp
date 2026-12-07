@@ -702,5 +702,58 @@ int main() {
         assert(Near(quad_particles[1].position.y(), -2.0f));
         assert(Near(quad_particles[1].velocity.y(), -20.0f));
     }
+    {
+        // layerimage emitter (sample color/alpha + threshold filtering) and collisionmodel capsule.
+        std::array<wallpaper::ParticleControlpoint, 8> cps {};
+        wpscene::ParticleInstanceoverride              over;
+
+        wpscene::Emitter layer_em;
+        layer_em.name          = "layerimage";
+        layer_em.rate          = 10.0f;
+        layer_em.instantaneous = 4;
+        layer_em.alphathreshold = 0.5f;
+        layer_em.inheritcolor  = true;
+        layer_em.layer_samples = {
+            { 12.0f, -8.0f, 0.2f, 0.4f, 0.8f, 0.9f },  // valid (alpha >= 0.5)
+            { 99.0f, 99.0f, 1.0f, 0.0f, 0.0f, 0.1f },  // filtered out (alpha < 0.5)
+        };
+        auto                  emit_op = WPParticleParser::genParticleEmittOp(layer_em);
+        std::vector<Particle> ps;
+        std::vector<wallpaper::ParticleInitOp> inis;
+        emit_op(ps, inis, cps, 8, 0.1, nullptr);
+        assert(ps.size() == 4);
+        for (const auto& p : ps) {
+            assert(Near(p.position.x(), 12.0f) && Near(p.position.y(), -8.0f));
+            assert(Near(p.color.x(), 0.2f) && Near(p.color.y(), 0.4f) && Near(p.color.z(), 0.8f));
+            assert(Near(p.alpha, 0.9f));
+        }
+
+        // collisionmodel capsule centered at origin, radius=20, height=100 (axis segment y in [-30, 30]).
+        auto model_op = WPParticleParser::genParticleOperatorOp(
+            nlohmann::json { { "name", "collisionmodel" },
+                             { "origin", { 0.0f, 0.0f, 0.0f } },
+                             { "radius", 20.0f },
+                             { "height", 100.0f },
+                             { "bounce", 0.5f },
+                             { "behavior", "bounce" } },
+            over);
+        std::vector<Particle> cap_particles(2);
+        // Inside capsule near y=15, x=5: should be pushed out to x=20 and velocity X reflected.
+        cap_particles[0].position = { 5.0f, 15.0f, 0.0f };
+        cap_particles[0].velocity = { -10.0f, 0.0f, 0.0f };
+        // Outside capsule at x=30, y=15: untouched.
+        cap_particles[1].position = { 30.0f, 15.0f, 0.0f };
+        cap_particles[1].velocity = { -10.0f, 0.0f, 0.0f };
+        model_op(wallpaper::ParticleInfo {
+            .particles     = cap_particles,
+            .controlpoints = cps,
+            .time          = 0.0,
+            .time_pass     = 0.1,
+        });
+        assert(Near(cap_particles[0].position.x(), 20.0f));
+        assert(Near(cap_particles[0].velocity.x(), 5.0f));
+        assert(Near(cap_particles[1].position.x(), 30.0f));
+        assert(Near(cap_particles[1].velocity.x(), -10.0f));
+    }
     return 0;
 }

@@ -184,3 +184,68 @@ ParticleEmittOp ParticleSphereEmitterArgs::MakeEmittOp(ParticleSphereEmitterArgs
         });
     };
 }
+
+ParticleEmittOp ParticleLayerImageEmitterArgs::MakeEmittOp(ParticleLayerImageEmitterArgs a) {
+    double   timer { 0.0 };
+    uint64_t sequence { 0 };
+    std::vector<Sample> valid_samples;
+    valid_samples.reserve(a.samples.size());
+    for (const auto& s : a.samples) {
+        if (s.alpha >= a.alphaThreshold) valid_samples.push_back(s);
+    }
+    return [a = std::move(a), valid_samples = std::move(valid_samples), timer, sequence](
+               std::vector<Particle>&                ps,
+               std::vector<ParticleInitOp>&          inis,
+               std::span<const ParticleControlpoint> controlpoints,
+               u32                                   maxcount,
+               double                                timepass,
+               const Particle*                       event_parent) mutable {
+        timer += timepass;
+        auto GenLayerImage = [&]() {
+            auto            p = Particle();
+            Eigen::Vector3d pos { 0.0, 0.0, 0.0 };
+            if (! valid_samples.empty()) {
+                const usize idx = static_cast<usize>(
+                    Random::get<u32>(0u, static_cast<u32>(valid_samples.size() - 1)));
+                const auto& s = valid_samples[idx];
+                pos           = { static_cast<double>(s.position[0]),
+                                  static_cast<double>(s.position[1]),
+                                  0.0 };
+                if (a.inheritColor) {
+                    ParticleModify::InitColor(p, s.color[0], s.color[1], s.color[2]);
+                    ParticleModify::InitAlpha(p, s.alpha);
+                }
+            } else {
+                pos.x() = Random::get(-0.5, 0.5) * static_cast<double>(a.size[0]);
+                pos.y() = Random::get(-0.5, 0.5) * static_cast<double>(a.size[1]);
+            }
+            pos = pos.cwiseProduct(Eigen::Vector3f { a.directions.data() }.cast<double>());
+            for (int axis = 0; axis < 3; ++axis) {
+                pos[axis] += Random::get(static_cast<double>(a.randomOffsetMin[axis]),
+                                         static_cast<double>(a.randomOffsetMax[axis]));
+            }
+            ParticleModify::MoveTo(p, pos);
+            if (pos.squaredNorm() > 1e-9 && (a.minSpeed != 0.0f || a.maxSpeed != 0.0f)) {
+                ParticleModify::ChangeVelocity(
+                    p, Random::get(a.minSpeed, a.maxSpeed) * pos.normalized());
+            }
+            Eigen::Vector3d origin = Eigen::Vector3f { a.origin.data() }.cast<double>();
+            if (a.controlpoint >= 0 && static_cast<usize>(a.controlpoint) < controlpoints.size()) {
+                origin += controlpoints[static_cast<usize>(a.controlpoint)].offset;
+            }
+            ParticleModify::Move(p, origin);
+            return p;
+        };
+        u32 emit_num = GetEmitNum(timer, a.emitSpeed);
+        emit_num     = a.one_per_frame ? 1 : emit_num;
+        emit_num     = a.instantaneous > 0 && ps.empty() ? a.instantaneous : emit_num;
+        Emitt(ps, emit_num, maxcount, a.sort, [&]() {
+            ParticleInitInfo init_info;
+            init_info.duration      = a.emitSpeed > 0.0f ? (1.0 / a.emitSpeed) : 0.0;
+            init_info.controlpoints = controlpoints;
+            init_info.sequence      = sequence++;
+            init_info.event_parent  = event_parent;
+            return Spwan(GenLayerImage, inis, init_info);
+        });
+    };
+}

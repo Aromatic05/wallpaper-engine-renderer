@@ -179,11 +179,35 @@ void TestDynamicSoundAutoplay() {
     Require(! fixture.sound_manager->IsPlaying(start_silent),
             "start-silent dynamic sound should not autoplay");
 }
+
+void TestSpatialAudioGains() {
+    const std::array<float, 3> listener { 500.0f, 500.0f, 0.0f };
+    const auto center = wallpaper::WPSoundParser::ComputeSpatialGains(
+        { 500.0f, 500.0f, 0.0f }, listener, 0.0f, 1000.0f);
+    Require(center.left > 0.99f && center.right > 0.99f,
+            "centered spatial sound should have unity stereo gain");
+
+    const auto right = wallpaper::WPSoundParser::ComputeSpatialGains(
+        { 900.0f, 500.0f, 0.0f }, listener, 0.0f, 1000.0f);
+    Require(right.right > right.left,
+            "sound to the right of listener should pan right");
+
+    const auto left = wallpaper::WPSoundParser::ComputeSpatialGains(
+        { 100.0f, 500.0f, 0.0f }, listener, 0.0f, 1000.0f);
+    Require(left.left > left.right,
+            "sound to the left of listener should pan left");
+
+    const auto far_away = wallpaper::WPSoundParser::ComputeSpatialGains(
+        { 2500.0f, 500.0f, 0.0f }, listener, 0.0f, 1000.0f);
+    Require(far_away.left == 0.0f && far_away.right == 0.0f,
+            "sound beyond maxdistance should attenuate to silence");
+}
 } // namespace
 
 int main() {
     TestPlaybackModeMatrix();
     TestSceneAutoplayUsesInitialEffectiveVisibility();
     TestDynamicSoundAutoplay();
+    TestSpatialAudioGains();
     return 0;
 }

@@ -95,6 +95,11 @@ bool Emitter::FromJson(const nlohmann::json& json) {
     GET_JSON_NAME_VALUE_NOWARN(json, "sign", sign);
     GET_JSON_NAME_VALUE_NOWARN(json, "audioprocessingmode", audioprocessingmode);
     GET_JSON_NAME_VALUE_NOWARN(json, "controlpoint", controlpoint);
+    GET_JSON_NAME_VALUE_NOWARN(json, "size", size);
+    GET_JSON_NAME_VALUE_NOWARN(json, "alphathreshold", alphathreshold);
+    GET_JSON_NAME_VALUE_NOWARN(json, "randomoffsetmin", randomoffsetmin);
+    GET_JSON_NAME_VALUE_NOWARN(json, "randomoffsetmax", randomoffsetmax);
+    GET_JSON_NAME_VALUE_NOWARN(json, "inheritcolor", inheritcolor);
 
     if (controlpoint >= static_cast<i32>(kParticleControlpointSlotCount))
         LOG_ERROR("wrong controlpoint %d", controlpoint);

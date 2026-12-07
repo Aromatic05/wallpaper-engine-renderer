@@ -7802,7 +7802,10 @@ bool ParseDynamicSceneObject(ParseContext& context, const nlohmann::json& object
                                                        *context.vfs,
                                                        *context.scene->soundManager,
                                                        autoplay,
-                                                       context.scene->forceAudioLoop);
+                                                       context.scene->forceAudioLoop,
+                                                       { static_cast<float>(context.scene->ortho[0]) * 0.5f,
+                                                         static_cast<float>(context.scene->ortho[1]) * 0.5f,
+                                                         0.0f });
         if (sound_handle == 0) return false;
         context.scene->objectRuntimeSoundHandles[object.id] = sound_handle;
         if (out_layer_id) *out_layer_id = object.id;

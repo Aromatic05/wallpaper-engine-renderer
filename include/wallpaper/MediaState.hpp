@@ -28,5 +28,7 @@ struct MediaState {
     std::uint32_t        previousThumbnailWidth { 0 };
     std::uint32_t        previousThumbnailHeight { 0 };
     std::vector<std::uint8_t> previousThumbnailRgba;
+    double               positionSeconds { 0.0 };
+    double               durationSeconds { 0.0 };
 };
 } // namespace wallpaper

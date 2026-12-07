@@ -1,7 +1,10 @@
 #include "backend/web/internal/cef/PropertyBridge.hpp"
 
 #include <cassert>
+#include <filesystem>
+#include <fstream>
 #include <string>
+#include <vector>
 
 int main() {
     const std::string bootstrap = wallpaper::BuildPropertyListenerBootstrapSnippet();
@@ -40,6 +43,34 @@ int main() {
     assert(paused.find("true") != std::string::npos);
     const std::string resumed = wallpaper::BuildSetPausedSnippet(false);
     assert(resumed.find("false") != std::string::npos);
+
+    assert(bootstrap.find("__weweb_userDirectoryFilesAddedOrChanged") != std::string::npos);
+    assert(bootstrap.find("__weweb_userDirectoryFilesRemoved") != std::string::npos);
+
+    const std::string added = wallpaper::BuildUserDirectoryFilesAddedSnippet(
+        "slideshow_dir", { "/tmp/a.png", "/tmp/b.jpg" });
+    assert(added.find("__weweb_userDirectoryFilesAddedOrChanged") != std::string::npos);
+    assert(added.find("\"slideshow_dir\"") != std::string::npos);
+    assert(added.find("\"/tmp/a.png\"") != std::string::npos);
+
+    const std::string removed = wallpaper::BuildUserDirectoryFilesRemovedSnippet(
+        "slideshow_dir", { "/tmp/a.png" });
+    assert(removed.find("__weweb_userDirectoryFilesRemoved") != std::string::npos);
+    assert(removed.find("\"slideshow_dir\"") != std::string::npos);
+
+    // Scan a real temporary directory for type=="directory" user properties.
+    const auto temp_dir = std::filesystem::temp_directory_path() / "we_prop_bridge_dir_test";
+    std::filesystem::remove_all(temp_dir);
+    std::filesystem::create_directories(temp_dir);
+    { std::ofstream f(temp_dir / "img1.png"); f << "x"; }
+    { std::ofstream f(temp_dir / "img2.jpg"); f << "y"; }
+    const std::string dir_props = std::string("{\"gallery\":{\"type\":\"directory\",\"value\":\"") +
+                                  temp_dir.string() + "\"}}";
+    const auto scans = wallpaper::BuildUserDirectoryScanSnippets(dir_props);
+    assert(scans.size() == 1);
+    assert(scans[0].find("img1.png") != std::string::npos);
+    assert(scans[0].find("img2.jpg") != std::string::npos);
+    std::filesystem::remove_all(temp_dir);
 
     return 0;
 }

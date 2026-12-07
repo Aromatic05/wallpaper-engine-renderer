@@ -14,5 +14,9 @@ void InjectUserProperties(CefRefPtr<CefBrowser> browser, const std::string& user
     if (snippet.empty()) return;
     frame->ExecuteJavaScript(
         snippet, "wallpaper://internal/inject_user_properties.js", 0);
+    for (const auto& dir_snippet : BuildUserDirectoryScanSnippets(user_props_json)) {
+        frame->ExecuteJavaScript(
+            dir_snippet, "wallpaper://internal/inject_user_directory_files.js", 0);
+    }
 }
 } // namespace wallpaper

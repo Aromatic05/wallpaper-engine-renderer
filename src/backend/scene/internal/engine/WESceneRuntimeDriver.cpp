@@ -262,6 +262,8 @@ WPSceneScriptMediaState ToScriptMediaState(const MediaState& source) {
     result.previous_thumbnail_width  = static_cast<int32_t>(source.previousThumbnailWidth);
     result.previous_thumbnail_height = static_cast<int32_t>(source.previousThumbnailHeight);
     result.previous_thumbnail_rgba   = source.previousThumbnailRgba;
+    result.position_seconds          = source.positionSeconds;
+    result.duration_seconds          = source.durationSeconds;
     return result;
 }
 } // namespace
