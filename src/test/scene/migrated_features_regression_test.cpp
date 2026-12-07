@@ -436,6 +436,132 @@ int main() {
     }
 
     {
+        // 3D directional cascaded shadows (_rt_shadowAtlas), spotlight cookie, #require LightingV1,
+        // and shadow cascade render graph passes.
+        wallpaper::WPSceneParser       parser;
+        wallpaper::fs::VFS             vfs;
+        wallpaper::audio::SoundManager sound_manager;
+        auto scene = parser.Parse(
+            "migrated-csm-shadows",
+            R"({
+                "camera": {
+                    "center": [0, 0, 0],
+                    "eye": [0, 0, 10],
+                    "up": [0, 1, 0]
+                },
+                "general": {
+                    "clearcolor": [0, 0, 0],
+                    "orthogonalprojection": { "width": 320, "height": 180 },
+                    "zoom": 1
+                },
+                "objects": [
+                    {
+                        "id": 10,
+                        "name": "SunLight",
+                        "light": "directional",
+                        "origin": [0, 100, 0],
+                        "angles": [0.785, 0, 0],
+                        "scale": [1, 1, 1],
+                        "color": [1, 0.95, 0.9],
+                        "radius": 1000,
+                        "intensity": 2.0,
+                        "castshadow": true,
+                        "cascadedistance0": 5.0,
+                        "cascadedistance1": 25.0,
+                        "cascadedistance2": 120.0
+                    },
+                    {
+                        "id": 11,
+                        "name": "FlashlightSpot",
+                        "light": "spot",
+                        "origin": [0, 10, 20],
+                        "angles": [0, 0, 0],
+                        "scale": [1, 1, 1],
+                        "color": [0.8, 0.9, 1.0],
+                        "radius": 500,
+                        "intensity": 1.5,
+                        "coneinner": 15.0,
+                        "coneouter": 35.0,
+                        "exponent": 3.0,
+                        "cookie": "cookie/custom_spot"
+                    }
+                ]
+            })",
+            vfs,
+            sound_manager);
+        assert(scene != nullptr);
+        assert(scene->lights.size() == 2);
+        assert(scene->lights[0]->type() == wallpaper::SceneLight::Type::Directional);
+        assert(scene->lights[0]->castShadow());
+        assert(NearlyEqual(scene->lights[0]->cascadeDistances()[0], 5.0));
+        assert(NearlyEqual(scene->lights[0]->cascadeDistances()[1], 25.0));
+        assert(NearlyEqual(scene->lights[0]->cascadeDistances()[2], 120.0));
+        assert(scene->lights[1]->type() == wallpaper::SceneLight::Type::Spot);
+        assert(NearlyEqual(scene->lights[1]->coneInnerDeg(), 15.0));
+        assert(NearlyEqual(scene->lights[1]->coneOuterDeg(), 35.0));
+        assert(scene->lights[1]->cookieTexture() == "cookie/custom_spot");
+        assert(scene->lightCookieTexture == "cookie/custom_spot");
+
+        assert(scene->shadowState.active);
+        const auto& atlas = scene->renderTargets.at("_rt_shadowAtlas");
+        assert(atlas.width == static_cast<wallpaper::i32>(wallpaper::kShadowAtlasSize));
+        assert(atlas.height == static_cast<wallpaper::i32>(wallpaper::kShadowAtlasSize));
+        assert(atlas.withDepth);
+        assert(atlas.depthCompare);
+
+        // Verify cascade math produces finite, non-singular Vulkan ortho projections.
+        const auto cam_view = wallpaper::BuildLightLookAt({ 0.0, 0.0, 10.0 }, { 0.0, 0.0, 0.0 }, { 0.0, 1.0, 0.0 });
+        Eigen::Matrix4d cam_proj = Eigen::Matrix4d::Zero();
+        cam_proj(0, 0) = 1.0;
+        cam_proj(1, 1) = 1.0;
+        cam_proj(2, 2) = -1.001;
+        cam_proj(2, 3) = -0.1001;
+        cam_proj(3, 2) = -1.0;
+        const auto cascades = wallpaper::ComputeDirectionalShadowCascades(
+            cam_view, cam_proj, { 0.0f, -1.0f, -0.5f }, { 5.0f, 25.0f, 120.0f });
+        for (const auto& vp : cascades) {
+            assert(vp.allFinite());
+            assert(std::abs(vp.determinant()) > 1e-12f);
+        }
+        const auto spot_vp = wallpaper::ComputeSpotLightViewProjection(
+            { 0.0f, 10.0f, 20.0f }, { 0.0f, 0.0f, -1.0f }, 35.0f, 500.0f);
+        assert(spot_vp.allFinite());
+
+        // Verify #require LightingV1 expands into PerformLighting_V1 with CSM & cookie support.
+        wallpaper::WPShaderInfo shader_info;
+        const std::string preprocessed = wallpaper::WPShaderParser::PreShaderSrc(
+            vfs,
+            "#require LightingV1\nvoid main() { gl_FragColor = vec4(1.0); }\n",
+            &shader_info,
+            {});
+        assert(preprocessed.find("vec3 PerformLighting_V1(") != std::string::npos);
+        assert(preprocessed.find("CalculateProjectedCoordsCascades") != std::string::npos);
+        assert(preprocessed.find("PerformShadowMapping") != std::string::npos);
+        assert(preprocessed.find("COOKIE_SAMPLER") != std::string::npos);
+
+        // Verify shadow-casting node emits ClearPass + 3 shadow_cascade_0..2 passes before main.
+        auto caster = std::make_shared<wallpaper::SceneNode>();
+        caster->ID() = 99;
+        caster->SetCastShadow(true);
+        auto caster_mesh = std::make_shared<wallpaper::SceneMesh>();
+        wallpaper::SceneMaterial caster_mat;
+        caster_mat.customShader.shader = std::make_shared<wallpaper::SceneShader>();
+        caster_mesh->AddMaterial(std::move(caster_mat));
+        caster->AddMesh(caster_mesh);
+        scene->sceneGraph->AppendChild(caster);
+
+        auto graph = wallpaper::BuildWESceneRenderPlan(*scene);
+        int  cascade_pass_count = 0;
+        for (const auto id : graph->topologicalOrder()) {
+            const auto* pass_node = graph->getPassNode(id);
+            if (pass_node != nullptr && pass_node->name().rfind("shadow_cascade_", 0) == 0) {
+                cascade_pass_count++;
+            }
+        }
+        assert(cascade_pass_count == 3);
+    }
+
+    {
         wallpaper::WPSceneParser parser;
         wallpaper::fs::VFS vfs;
         assert(vfs.Mount(

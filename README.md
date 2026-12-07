@@ -42,8 +42,8 @@ cmake --build build-check -j2 --target sceneviewer
   - [x] Parallax & Depth Parallax
   - [x] ColorBlendMode & blend modes
   - [x] Global bloom & MSAA
-  - [ ] PBR light & directional shadow cascades (`_rt_shadowAtlas` / `castshadow`)
-  - [ ] Spotlight cookies (`_alias_lightCookie`)
+  - [x] PBR light & directional shadow cascades (`#require LightingV1`, 3-cascade `_rt_shadowAtlas` depth-compare passes & `castshadow`)
+  - [x] Spotlight cookies (`_alias_lightCookie` dynamic resolution & projected cone attenuation)
 - [x] Camera
   - [x] Zoom
   - [x] Shake
