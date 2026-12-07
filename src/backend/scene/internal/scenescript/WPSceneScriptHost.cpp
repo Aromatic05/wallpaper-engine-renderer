@@ -193,6 +193,7 @@ struct ScriptInstance {
     JSValue                   media_thumbnail_changed_fn { JS_UNDEFINED };
     JSValue                   media_properties_changed_fn { JS_UNDEFINED };
     JSValue                   media_playback_changed_fn { JS_UNDEFINED };
+    JSValue                   media_status_changed_fn { JS_UNDEFINED };
     JSValue                   destroy_fn { JS_UNDEFINED };
     JSValue                   resize_screen_fn { JS_UNDEFINED };
     bool                      initialized { false };
@@ -1204,6 +1205,33 @@ std::string BuildPersistentScript(std::string_view script_source) {
         << "          return matrix;\n"
         << "        }\n"
         << "      });\n"
+        << "  const Mat3 = (typeof globalThis.Mat3 === 'function')\n"
+        << "    ? globalThis.Mat3\n"
+        << "    : (globalThis.Mat3 = class Mat3 extends Array {\n"
+        << "        constructor() {\n"
+        << "          super(9);\n"
+        << "          for (let i = 0; i < 9; i++) this[i] = (i % 4 === 0) ? 1 : 0;\n"
+        << "        }\n"
+        << "        translation(position) {\n"
+        << "          if (position === undefined) {\n"
+        << "            return { x: Number(this[2] ?? 0), y: Number(this[5] ?? 0) };\n"
+        << "          }\n"
+        << "          const source = Array.isArray(position)\n"
+        << "            ? position\n"
+        << "            : [position?.x ?? 0, position?.y ?? 0];\n"
+        << "          this[2] = Number(source[0] ?? 0);\n"
+        << "          this[5] = Number(source[1] ?? 0);\n"
+        << "        }\n"
+        << "        static fromArray(values) {\n"
+        << "          const matrix = new Mat3();\n"
+        << "          if (!Array.isArray(values)) return matrix;\n"
+        << "          for (let i = 0; i < 9; i++) {\n"
+        << "            const fallback = (i % 4 === 0) ? 1 : 0;\n"
+        << "            matrix[i] = Number(values[i] ?? fallback);\n"
+        << "          }\n"
+        << "          return matrix;\n"
+        << "        }\n"
+        << "      });\n"
         << "  const __toMat4 = (value) => Array.isArray(value) ? Mat4.fromArray(value) : value;\n"
         << "  const localStorage = {\n"
         << "    LOCATION_GLOBAL: 'global',\n"
@@ -1722,6 +1750,8 @@ std::string BuildPersistentScript(std::string_view script_source) {
         << "    // closure where the compatibility enum above is defined.\n"
         << "    mediaPlaybackChanged: typeof mediaPlaybackChanged === 'function' ? "
            "mediaPlaybackChanged : undefined,\n"
+        << "    mediaStatusChanged: typeof mediaStatusChanged === 'function' ? "
+           "mediaStatusChanged : undefined,\n"
         << "    destroy: typeof destroy === 'function' ? destroy : undefined,\n"
         << "    resizeScreen: typeof resizeScreen === 'function' ? resizeScreen : undefined,\n"
         << "    __debugInspect: () => JSON.stringify({\n"
@@ -3884,6 +3914,7 @@ void FreeScriptInstance(JSContext* context, ScriptInstance& instance) {
     FreeJSValue(context, instance.media_thumbnail_changed_fn);
     FreeJSValue(context, instance.media_properties_changed_fn);
     FreeJSValue(context, instance.media_playback_changed_fn);
+    FreeJSValue(context, instance.media_status_changed_fn);
     FreeJSValue(context, instance.destroy_fn);
     FreeJSValue(context, instance.resize_screen_fn);
 }
@@ -5257,6 +5288,18 @@ JSValue MakeMediaPropertiesEvent(JSContext* context, const WPSceneScriptMediaSta
 JSValue MakeMediaPlaybackEvent(JSContext* context, const WPSceneScriptMediaState& media_state) {
     JSValue event = JS_NewObject(context);
     JS_SetPropertyStr(context, event, "state", JS_NewInt32(context, media_state.playback_state));
+    return event;
+}
+
+bool IsMediaStatusEnabled(const WPSceneScriptMediaState& media_state) {
+    return media_state.playback_state != 0 || ! media_state.title.empty() ||
+           ! media_state.artist.empty() || media_state.has_thumbnail;
+}
+
+JSValue MakeMediaStatusEvent(JSContext* context, const WPSceneScriptMediaState& media_state) {
+    JSValue event = JS_NewObject(context);
+    JS_SetPropertyStr(
+        context, event, "enabled", JS_NewBool(context, IsMediaStatusEnabled(media_state)));
     return event;
 }
 
@@ -8796,6 +8839,7 @@ bool InitializeScriptInstance(WPSceneScriptHost::Opaque* opaque, ScriptInstance&
     FreeJSValue(context, instance.media_thumbnail_changed_fn);
     FreeJSValue(context, instance.media_properties_changed_fn);
     FreeJSValue(context, instance.media_playback_changed_fn);
+    FreeJSValue(context, instance.media_status_changed_fn);
     FreeJSValue(context, instance.destroy_fn);
     FreeJSValue(context, instance.resize_screen_fn);
 
@@ -8818,6 +8862,8 @@ bool InitializeScriptInstance(WPSceneScriptHost::Opaque* opaque, ScriptInstance&
         JS_GetPropertyStr(context, exports, "mediaPropertiesChanged");
     instance.media_playback_changed_fn =
         JS_GetPropertyStr(context, exports, "mediaPlaybackChanged");
+    instance.media_status_changed_fn =
+        JS_GetPropertyStr(context, exports, "mediaStatusChanged");
     instance.destroy_fn       = JS_GetPropertyStr(context, exports, "destroy");
     instance.resize_screen_fn = JS_GetPropertyStr(context, exports, "resizeScreen");
     instance.initialized      = false;
@@ -9238,6 +9284,7 @@ WPSceneScriptHost::~WPSceneScriptHost() {
             FreeJSValue(m_impl->runtime.context, instance->media_thumbnail_changed_fn);
             FreeJSValue(m_impl->runtime.context, instance->media_properties_changed_fn);
             FreeJSValue(m_impl->runtime.context, instance->media_playback_changed_fn);
+            FreeJSValue(m_impl->runtime.context, instance->media_status_changed_fn);
             FreeJSValue(m_impl->runtime.context, instance->destroy_fn);
             FreeJSValue(m_impl->runtime.context, instance->resize_screen_fn);
         }
@@ -9758,18 +9805,28 @@ void WPSceneScriptHost::ApplyMediaState(const WPSceneScriptMediaState& media_sta
     const bool playback_changed =
         initial_dispatch ||
         m_impl->dispatched_media_state.playback_state != media_state.playback_state;
+    const bool status_changed =
+        initial_dispatch ||
+        IsMediaStatusEnabled(m_impl->dispatched_media_state) != IsMediaStatusEnabled(media_state);
 
     JSValue thumbnail_event  = JS_UNDEFINED;
     JSValue properties_event = JS_UNDEFINED;
     JSValue playback_event   = JS_UNDEFINED;
+    JSValue status_event     = JS_UNDEFINED;
     if (thumbnail_changed) thumbnail_event = MakeMediaThumbnailEvent(context, media_state);
     if (properties_changed) properties_event = MakeMediaPropertiesEvent(context, media_state);
     if (playback_changed) playback_event = MakeMediaPlaybackEvent(context, media_state);
+    if (status_changed) status_event = MakeMediaStatusEvent(context, media_state);
 
     for (const auto& instance_ptr : m_impl->instances) {
         auto& instance = *instance_ptr;
         if (! instance.initialized) continue;
 
+        if (status_changed && ! JS_IsUndefined(instance.media_status_changed_fn)) {
+            JSValue arg = JS_DupValue(context, status_event);
+            CallScriptEvent(context, instance.media_status_changed_fn, arg, "mediaStatusChanged");
+            JS_FreeValue(context, arg);
+        }
         if (thumbnail_changed && ! JS_IsUndefined(instance.media_thumbnail_changed_fn)) {
             JSValue arg = JS_DupValue(context, thumbnail_event);
             CallScriptEvent(
@@ -9793,6 +9850,7 @@ void WPSceneScriptHost::ApplyMediaState(const WPSceneScriptMediaState& media_sta
     if (! JS_IsUndefined(thumbnail_event)) JS_FreeValue(context, thumbnail_event);
     if (! JS_IsUndefined(properties_event)) JS_FreeValue(context, properties_event);
     if (! JS_IsUndefined(playback_event)) JS_FreeValue(context, playback_event);
+    if (! JS_IsUndefined(status_event)) JS_FreeValue(context, status_event);
     m_impl->dispatched_media_state = media_state;
 }
 

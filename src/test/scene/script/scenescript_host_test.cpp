@@ -784,6 +784,20 @@ int main() {
             let thumbnailEvents = 0;
             let propertyEvents = 0;
             let playbackEvents = 0;
+            let statusEnabledEvents = 0;
+
+            export function mediaStatusChanged(event) {
+                const m = new Mat3();
+                m.translation([3, 4]);
+                const t = m.translation();
+                const m2 = Mat3.fromArray([1, 0, 5, 0, 1, 6, 0, 0, 1]);
+                if (m[0] === 1 && m[4] === 1 && m[8] === 1 &&
+                    t.x === 3 && t.y === 4 &&
+                    m2.translation().x === 5 && m2.translation().y === 6 &&
+                    event.enabled === true) {
+                    statusEnabledEvents++;
+                }
+            }
 
             export function mediaThumbnailChanged(event) {
                 if (!event.hasThumbnail) return;
@@ -821,7 +835,10 @@ int main() {
             }
 
             export function update() {
-                return new Vec3(thumbnailEvents, propertyEvents, playbackEvents);
+                return new Vec3(
+                    thumbnailEvents,
+                    propertyEvents,
+                    playbackEvents + (statusEnabledEvents === 1 ? 0 : 100));
             }
         )";
         assert(host.RegisterPropertyScript(std::move(registration)));
