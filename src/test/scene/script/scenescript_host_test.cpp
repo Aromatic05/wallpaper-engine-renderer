@@ -912,6 +912,53 @@ int main() {
     }
 
     {
+        // IModelData (createModelData/destroyModelData) + IVideoTexture (getDuration/isReady).
+        wallpaper::Scene scene;
+        auto node = std::make_shared<wallpaper::SceneNode>();
+        node->ID() = 510;
+        scene.sceneGraph->AppendChild(node);
+        scene.layerNodes[510] = node.get();
+        scene.objectRuntimeNodes[510].push_back(node.get());
+
+        wallpaper::WPSceneScriptHost host(&scene);
+        assert(host.Ready());
+        auto registration = MakeRegistration(510, "ModelLayer", "origin",
+                                             wallpaper::WPSceneScriptTargetKind::Layer,
+                                             wallpaper::WPDynamicValue::Type::Float3,
+                                             wallpaper::WPDynamicValue(std::array<float, 3> { 0.0f, 0.0f, 0.0f }));
+        registration.node = node.get();
+        registration.setting.script = R"(
+            let check = new Vec3(0, 0, 0);
+            export function init() {
+                const md = thisScene.createModelData({
+                    vertices: [1, 2, 3, 4, 5, 6],
+                    indices: [0, 1, 0]
+                });
+                const v0 = md.getVertexPosition(0);
+                md.setVertexPosition(1, new Vec3(7, 8, 9));
+                const v1 = md.getVertexPosition(1);
+                const vc = md.getVertexCount();
+                const ic = md.getIndexCount();
+                const destroyed = thisScene.destroyModelData(md);
+                const vt = thisLayer.getVideoTexture();
+                const vtOk = typeof vt.getDuration === 'function' && typeof vt.isReady === 'function';
+                check = new Vec3(
+                    vc === 2 && ic === 3 ? 1 : 0,
+                    (v0.x === 1 && v1.x === 7 && v1.z === 9 && destroyed) ? 1 : 0,
+                    vtOk ? 1 : 0
+                );
+            }
+            export function update() { return check; }
+        )";
+        assert(host.RegisterPropertyScript(std::move(registration)));
+        host.Initialize();
+        host.FrameBegin(0.1);
+        assert(NearlyEqual(node->Translate().x(), 1.0f));
+        assert(NearlyEqual(node->Translate().y(), 1.0f));
+        assert(NearlyEqual(node->Translate().z(), 1.0f));
+    }
+
+    {
         auto vfs = std::make_unique<wallpaper::fs::VFS>();
         assert(vfs->Mount(
             "/assets",
