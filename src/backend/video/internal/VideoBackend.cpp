@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <array>
 #include <cinttypes>
+#include <cstdlib>
 #include <cstring>
 #include <optional>
 #include <string_view>
@@ -16,10 +17,15 @@
 #include <gst/app/gstappsink.h>
 #include <gst/allocators/gstdmabuf.h>
 #include <gst/gst.h>
+#include <gst/va/gstvaallocator.h>
+#include <gst/va/gstvadisplay.h>
 #include <gst/video/gstvideometa.h>
 #include <gst/video/video-frame.h>
 #include <gst/video/video-info-dma.h>
 #include <gst/video/video.h>
+#include <unistd.h>
+#include <va/va.h>
+#include <va/va_drmcommon.h>
 
 namespace wallpaper
 {
@@ -80,6 +86,252 @@ struct DmabufCapsInfo {
 bool IsTextureOutputCompatibleDrmFourcc(guint32 drm_fourcc) {
     return drm_fourcc == DRM_FORMAT_ABGR8888 || drm_fourcc == DRM_FORMAT_XBGR8888 ||
            drm_fourcc == DRM_FORMAT_ARGB8888 || drm_fourcc == DRM_FORMAT_XRGB8888;
+}
+
+bool IsGstVersionBefore1243(guint major, guint minor, guint micro) {
+    return major < 1 || (major == 1 && (minor < 24 || (minor == 24 && micro < 3)));
+}
+
+// GStreamer < 1.24.3 (notably Ubuntu 24.04's 1.24.2) has a gst-va bug on AMD radeonsi
+// (gstreamer#3354, fixed in gstreamer!6744 / 1.24.3) where vapostproc DMA_DRM RGB
+// negotiation maps AR24 to GST_VIDEO_FORMAT_ARGB ([A,R,G,B]) instead of BGRA ([B,G,R,A]).
+// Requesting memory:VAMemory with explicit format=BGRA and exporting via
+// vaExportSurfaceHandle(DRM_PRIME_2) bypasses that mapping while staying zero-copy.
+bool ShouldPreferVaMemoryDmabufExport() {
+    if (const char* force = std::getenv("WE_VIDEO_FORCE_VA_MEMORY_EXPORT");
+        force != nullptr &&
+        (std::strcmp(force, "1") == 0 || std::strcmp(force, "true") == 0 ||
+         std::strcmp(force, "TRUE") == 0)) {
+        return true;
+    }
+    guint major = 0;
+    guint minor = 0;
+    guint micro = 0;
+    guint nano  = 0;
+    gst_version(&major, &minor, &micro, &nano);
+    return IsGstVersionBefore1243(major, minor, micro);
+}
+
+bool StructureSupportsFormat(const GstStructure* structure, std::string_view expected) {
+    if (structure == nullptr) return false;
+    const GValue* format_value = gst_structure_get_value(structure, "format");
+    if (format_value == nullptr) return false;
+    if (G_VALUE_HOLDS_STRING(format_value)) {
+        const char* text = g_value_get_string(format_value);
+        return text != nullptr && expected == text;
+    }
+    if (GST_VALUE_HOLDS_LIST(format_value)) {
+        const guint count = gst_value_list_get_size(format_value);
+        for (guint i = 0; i < count; ++i) {
+            const GValue* item = gst_value_list_get_value(format_value, i);
+            if (item != nullptr && G_VALUE_HOLDS_STRING(item)) {
+                const char* text = g_value_get_string(item);
+                if (text != nullptr && expected == text) return true;
+            }
+        }
+    }
+    return false;
+}
+
+bool QueryVaMemoryBgraSupport() {
+    GstElementFactory* factory = gst_element_factory_find("vapostproc");
+    if (factory == nullptr) return false;
+
+    GstCaps* caps = nullptr;
+    for (const GList* it = gst_element_factory_get_static_pad_templates(factory); it != nullptr;
+         it              = it->next) {
+        auto* templ = static_cast<GstStaticPadTemplate*>(it->data);
+        if (templ == nullptr || templ->direction != GST_PAD_SRC) continue;
+        caps = gst_static_pad_template_get_caps(templ);
+        if (caps != nullptr) break;
+    }
+    gst_object_unref(factory);
+    if (caps == nullptr) return false;
+
+    bool supported = false;
+    for (guint i = 0; i < gst_caps_get_size(caps); ++i) {
+        const GstCapsFeatures* features = gst_caps_get_features(caps, i);
+        if (features == nullptr ||
+            ! gst_caps_features_contains(features, GST_CAPS_FEATURE_MEMORY_VA)) {
+            continue;
+        }
+        if (StructureSupportsFormat(gst_caps_get_structure(caps, i), "BGRA")) {
+            supported = true;
+            break;
+        }
+    }
+    gst_caps_unref(caps);
+    return supported;
+}
+
+bool HasCompatibleConsumerRgbDmabufFormat(bool consumer_formats_known,
+                                          std::span<const DmabufFormatModifier> consumer_formats) {
+    if (! consumer_formats_known) return true;
+    return std::any_of(consumer_formats.begin(), consumer_formats.end(), [](const auto& format) {
+        return IsTextureOutputCompatibleDrmFourcc(format.fourcc);
+    });
+}
+
+void CloseVaDescriptorFds(VADRMPRIMESurfaceDescriptor& descriptor) {
+    for (uint32_t i = 0; i < descriptor.num_objects && i < 4; ++i) {
+        if (descriptor.objects[i].fd >= 0) {
+            ::close(descriptor.objects[i].fd);
+            descriptor.objects[i].fd = -1;
+        }
+    }
+}
+
+bool PublishVaMemoryDmabufSample(VideoFrameSwapchain& swapchain, GstSample* sample,
+                                 bool consumer_formats_known,
+                                 std::span<const DmabufFormatModifier> consumer_formats,
+                                 std::optional<std::string>& last_logged_signature) {
+    if (sample == nullptr) return false;
+
+    GstCaps*   caps   = gst_sample_get_caps(sample);
+    GstBuffer* buffer = gst_sample_get_buffer(sample);
+    if (caps == nullptr || buffer == nullptr || gst_buffer_n_memory(buffer) == 0) {
+        std::fprintf(stderr, "video-backend: VAMemory sample missing caps or buffer memory\n");
+        return false;
+    }
+
+    GstMemory* memory = gst_buffer_peek_memory(buffer, 0);
+    if (memory == nullptr || ! gst_memory_is_type(memory, GST_ALLOCATOR_VASURFACE)) {
+        std::fprintf(stderr, "video-backend: sample memory is not VASurface\n");
+        return false;
+    }
+
+    GstVideoInfo info;
+    if (! gst_video_info_from_caps(&info, caps) ||
+        GST_VIDEO_INFO_FORMAT(&info) != GST_VIDEO_FORMAT_BGRA) {
+        std::fprintf(stderr, "video-backend: VAMemory sample is not BGRA\n");
+        return false;
+    }
+
+    GstVaDisplay* display = gst_va_memory_peek_display(memory);
+    VASurfaceID   surface = gst_va_memory_get_surface(memory);
+    if (display == nullptr) display = gst_va_buffer_peek_display(buffer);
+    if (surface == VA_INVALID_SURFACE) surface = gst_va_buffer_get_surface(buffer);
+    if (display == nullptr || surface == VA_INVALID_SURFACE) {
+        std::fprintf(stderr, "video-backend: failed to extract VA display/surface from sample\n");
+        return false;
+    }
+
+    auto* va_display = reinterpret_cast<VADisplay>(gst_va_display_get_va_dpy(display));
+    if (va_display == nullptr) {
+        std::fprintf(stderr, "video-backend: GstVaDisplay returned null VADisplay\n");
+        return false;
+    }
+
+    VAStatus status = vaSyncSurface(va_display, surface);
+    if (status != VA_STATUS_SUCCESS) {
+        std::fprintf(stderr, "video-backend: vaSyncSurface failed: %s\n", vaErrorStr(status));
+        return false;
+    }
+
+    VADRMPRIMESurfaceDescriptor descriptor {};
+    for (auto& object : descriptor.objects) object.fd = -1;
+    status = vaExportSurfaceHandle(va_display,
+                                   surface,
+                                   VA_SURFACE_ATTRIB_MEM_TYPE_DRM_PRIME_2,
+                                   VA_EXPORT_SURFACE_READ_ONLY | VA_EXPORT_SURFACE_COMPOSED_LAYERS,
+                                   &descriptor);
+    if (status != VA_STATUS_SUCCESS) {
+        std::fprintf(
+            stderr, "video-backend: vaExportSurfaceHandle failed: %s\n", vaErrorStr(status));
+        return false;
+    }
+
+    bool published = false;
+    if (descriptor.num_layers == 1 && descriptor.num_objects > 0) {
+        const auto&         layer       = descriptor.layers[0];
+        const std::uint32_t plane_count = layer.num_planes;
+        if (plane_count > 0 && plane_count <= 4 &&
+            IsTextureOutputCompatibleDrmFourcc(layer.drm_format) &&
+            layer.object_index[0] < descriptor.num_objects) {
+            std::uint64_t modifier =
+                descriptor.objects[layer.object_index[0]].drm_format_modifier;
+            if (modifier == DRM_FORMAT_MOD_INVALID) {
+                modifier = static_cast<std::uint64_t>(DRM_FORMAT_MOD_LINEAR);
+            }
+
+            const bool format_accepted =
+                ! consumer_formats_known ||
+                SupportsDmabufFormat(consumer_formats, layer.drm_format, modifier);
+            if (format_accepted) {
+                VideoDmabufFrame frame {};
+                frame.width =
+                    descriptor.width > 0 ? descriptor.width
+                                         : static_cast<std::uint32_t>(GST_VIDEO_INFO_WIDTH(&info));
+                frame.height =
+                    descriptor.height > 0 ? descriptor.height
+                                          : static_cast<std::uint32_t>(GST_VIDEO_INFO_HEIGHT(&info));
+                frame.drm_fourcc  = layer.drm_format;
+                frame.modifier    = modifier;
+                frame.plane_count = plane_count;
+
+                bool planes_valid = frame.width > 0 && frame.height > 0;
+                for (std::uint32_t i = 0; i < plane_count && planes_valid; ++i) {
+                    const std::uint32_t object_index = layer.object_index[i];
+                    if (object_index >= descriptor.num_objects) {
+                        planes_valid = false;
+                        break;
+                    }
+                    const int fd = descriptor.objects[object_index].fd;
+                    if (fd < 0 || layer.pitch[i] == 0) {
+                        planes_valid = false;
+                        break;
+                    }
+                    frame.planes[i].fd     = fd;
+                    frame.planes[i].stride = layer.pitch[i];
+                    frame.planes[i].offset = layer.offset[i];
+                }
+
+                if (planes_valid) {
+                    std::string signature = "va-memory-bgra|fourcc=" +
+                                            std::to_string(frame.drm_fourcc) +
+                                            "|modifier=" + std::to_string(frame.modifier) +
+                                            "|size=" + std::to_string(frame.width) + "x" +
+                                            std::to_string(frame.height);
+                    if (! last_logged_signature.has_value() ||
+                        last_logged_signature.value() != signature) {
+                        std::fprintf(
+                            stderr,
+                            "video-backend[debug]: sample-mode=va-memory-dmabuf fourcc=0x%08x "
+                            "modifier=0x%016" PRIx64 " size=%ux%u planes=%u stride=%u offset=%u\n",
+                            frame.drm_fourcc,
+                            frame.modifier,
+                            frame.width,
+                            frame.height,
+                            frame.plane_count,
+                            frame.planes[0].stride,
+                            frame.planes[0].offset);
+                        last_logged_signature = std::move(signature);
+                    }
+                    published = swapchain.publishFrame(frame);
+                }
+            } else {
+                std::fprintf(stderr,
+                             "video-backend: exported VAMemory format fourcc=0x%08x "
+                             "modifier=0x%016" PRIx64 " is not accepted by the output\n",
+                             layer.drm_format,
+                             modifier);
+            }
+        } else {
+            std::fprintf(stderr,
+                         "video-backend: unsupported VAMemory exported layer format=0x%08x "
+                         "planes=%u\n",
+                         layer.drm_format,
+                         plane_count);
+        }
+    } else {
+        std::fprintf(stderr,
+                     "video-backend: unsupported VAMemory exported surface layers=%u objects=%u\n",
+                     descriptor.num_layers,
+                     descriptor.num_objects);
+    }
+
+    CloseVaDescriptorFds(descriptor);
+    return published;
 }
 
 std::optional<DmabufCapsInfo> QueryVaDmabufPostprocCaps() {
@@ -646,27 +898,45 @@ Result<void> VideoBackend::buildPipeline(PipelineMode requestedMode) {
 
     PipelineMode mode = requestedMode;
     if (mode == PipelineMode::Dmabuf) {
-        const auto postprocCaps = QueryVaDmabufPostprocCaps();
-        if (postprocCaps.has_value()) {
-            m_selectedDmabufDrmFormat = SelectDmabufDrmFormat(
-                *postprocCaps, m_consumerDmabufFormatsKnown, m_consumerDmabufFormats);
-        }
+        if (ShouldPreferVaMemoryDmabufExport()) {
+            if (QueryVaMemoryBgraSupport() &&
+                HasCompatibleConsumerRgbDmabufFormat(m_consumerDmabufFormatsKnown,
+                                                     m_consumerDmabufFormats)) {
+                mode = PipelineMode::VaMemoryDmabuf;
+            } else {
+                const std::string reason =
+                    ! QueryVaMemoryBgraSupport()
+                        ? "vapostproc VAMemory BGRA export is unavailable"
+                        : "output accepts no RGB DMA-BUF format for VAMemory export";
+                if (! m_allowShmFallback) return unsupportedDmabuf(reason);
+                appendDiagnostic(DiagnosticSeverity::Warning,
+                                 "video backend DMA-BUF output is unavailable (" + reason +
+                                     "); using SHM");
+                mode = PipelineMode::Shm;
+            }
+        } else {
+            const auto postprocCaps = QueryVaDmabufPostprocCaps();
+            if (postprocCaps.has_value()) {
+                m_selectedDmabufDrmFormat = SelectDmabufDrmFormat(
+                    *postprocCaps, m_consumerDmabufFormatsKnown, m_consumerDmabufFormats);
+            }
 
-        if (! m_selectedDmabufDrmFormat.has_value()) {
-            const std::string reason =
-                postprocCaps.has_value()
-                    ? "vapostproc exposes no RGB DMA-BUF format accepted by the output"
-                    : "vapostproc is unavailable";
-            if (! m_allowShmFallback) return unsupportedDmabuf(reason);
-            appendDiagnostic(DiagnosticSeverity::Warning,
-                             "video backend DMA-BUF output is unavailable (" + reason +
-                                 "); using SHM");
-            mode = PipelineMode::Shm;
+            if (! m_selectedDmabufDrmFormat.has_value()) {
+                const std::string reason =
+                    postprocCaps.has_value()
+                        ? "vapostproc exposes no RGB DMA-BUF format accepted by the output"
+                        : "vapostproc is unavailable";
+                if (! m_allowShmFallback) return unsupportedDmabuf(reason);
+                appendDiagnostic(DiagnosticSeverity::Warning,
+                                 "video backend DMA-BUF output is unavailable (" + reason +
+                                     "); using SHM");
+                mode = PipelineMode::Shm;
+            }
         }
     }
 
     auto result = createPipeline(mode);
-    if (result || mode != PipelineMode::Dmabuf || ! m_allowShmFallback) return result;
+    if (result || mode == PipelineMode::Shm || ! m_allowShmFallback) return result;
 
     appendDiagnostic(DiagnosticSeverity::Warning,
                      "video backend DMA-BUF pipeline failed (" + result.error().message +
@@ -738,6 +1008,24 @@ Result<void> VideoBackend::createPipeline(PipelineMode mode) {
                      "video-backend[debug]: source=playbin pipeline-mode=dmabuf "
                      "selected-drm-format=%s target=%ux%u\n",
                      m_selectedDmabufDrmFormat->c_str(),
+                     static_cast<unsigned>(targetWidth),
+                     static_cast<unsigned>(targetHeight));
+    } else if (mode == PipelineMode::VaMemoryDmabuf) {
+        sinkDescription =
+            "vapostproc "
+            "! capsfilter "
+            "caps=\"video/x-raw(memory:VAMemory),format=(string)BGRA";
+        if (targetWidth > 0 && targetHeight > 0) {
+            sinkDescription += ",width=(int)" + std::to_string(targetWidth) +
+                               ",height=(int)" + std::to_string(targetHeight);
+        }
+        sinkDescription +=
+            "\" "
+            "! appsink name=sink sync=true max-buffers=1 drop=true wait-on-eos=false "
+            "enable-last-sample=false";
+        std::fprintf(stderr,
+                     "video-backend[debug]: source=playbin pipeline-mode=va-memory-dmabuf "
+                     "format=BGRA target=%ux%u\n",
                      static_cast<unsigned>(targetWidth),
                      static_cast<unsigned>(targetHeight));
     } else {
@@ -895,6 +1183,19 @@ Result<void> VideoBackend::publishSample(GstSample* sample) {
         if (! m_frameSwapchain->publishFrame(frame)) {
             return Result<void>::failure(ResultCode::InternalError,
                                          "video backend failed to publish DMA-BUF frame");
+        }
+        m_sharedState->frameRequested.store(true);
+        return Result<void>::success();
+    }
+
+    if (m_pipelineMode == PipelineMode::VaMemoryDmabuf) {
+        if (! PublishVaMemoryDmabufSample(*m_frameSwapchain,
+                                          sample,
+                                          m_consumerDmabufFormatsKnown,
+                                          m_consumerDmabufFormats,
+                                          m_lastLoggedDmabufSampleSignature)) {
+            return Result<void>::failure(ResultCode::NotSupported,
+                                         "video backend could not export VAMemory DMA-BUF sample");
         }
         m_sharedState->frameRequested.store(true);
         return Result<void>::success();

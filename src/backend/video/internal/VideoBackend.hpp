@@ -60,6 +60,7 @@ private:
 
     enum class PipelineMode {
         Dmabuf,
+        VaMemoryDmabuf,
         Shm,
     };
 

@@ -370,6 +370,19 @@ void RunDmabufPipelineTest(const WorkshopFixture& fixture) {
     assert(we_session_stop(session) == 0);
     we_session_destroy(session);
 }
+
+void RunForcedVaMemoryDmabufPipelineTest(const WorkshopFixture& fixture) {
+    const char* previous = std::getenv("WE_VIDEO_FORCE_VA_MEMORY_EXPORT");
+    const std::optional<std::string> saved =
+        previous != nullptr ? std::optional<std::string>(previous) : std::nullopt;
+    ::setenv("WE_VIDEO_FORCE_VA_MEMORY_EXPORT", "1", 1);
+    RunDmabufPipelineTest(fixture);
+    if (saved.has_value()) {
+        ::setenv("WE_VIDEO_FORCE_VA_MEMORY_EXPORT", saved->c_str(), 1);
+    } else {
+        ::unsetenv("WE_VIDEO_FORCE_VA_MEMORY_EXPORT");
+    }
+}
 } // namespace
 
 int main() {
@@ -378,5 +391,6 @@ int main() {
     RunShmPipelineTest(mp4_fixture);
     RunShmPipelineTest(webm_fixture);
     RunDmabufPipelineTest(mp4_fixture);
+    RunForcedVaMemoryDmabufPipelineTest(mp4_fixture);
     return 0;
 }

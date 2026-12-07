@@ -7,6 +7,7 @@ if(BUILD_WEVIDEO)
         gstreamer-allocators-1.0
         gstreamer-video-1.0
         gstreamer-va-1.0
+        libva
         libdrm)
 
     add_library(${LIB_NAME} STATIC
