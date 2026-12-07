@@ -60,6 +60,7 @@ struct TextureKey {
     TextureFormat format;
     TextureSample sample;
     uint          mipmap_level { 1 };
+    bool          depth_compare { false };
 
     static TexHash HashValue(const TextureKey&);
 };

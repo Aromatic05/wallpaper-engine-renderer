@@ -16,6 +16,7 @@ TextureKey ToTexKey(wallpaper::SceneRenderTarget rt) {
         .usage  = {},
         .format = wallpaper::TextureFormat::RGBA8,
         .sample = rt.sample,
+        .depth_compare = rt.depthCompare,
     };
 }
 } // namespace

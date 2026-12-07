@@ -166,8 +166,10 @@ VkSamplerCreateInfo GenSamplerInfo(TextureKey key) {
                                        .addressModeW     = (ToVkType(sam.wrapT)),
                                        .anisotropyEnable = (false),
                                        .maxAnisotropy    = (1.0f),
-                                       .compareEnable    = (false),
-                                       .compareOp        = VK_COMPARE_OP_NEVER,
+                                       .compareEnable    = key.depth_compare ? VK_TRUE : VK_FALSE,
+                                       .compareOp        = key.depth_compare
+                                                               ? VK_COMPARE_OP_LESS_OR_EQUAL
+                                                               : VK_COMPARE_OP_NEVER,
                                        .minLod           = (0.0f),
                                        .maxLod           = (1.0f),
                                        .borderColor      = VK_BORDER_COLOR_INT_OPAQUE_BLACK,
@@ -776,6 +778,7 @@ std::size_t TextureKey::HashValue(const TextureKey& k) {
     utils::hash_combine(seed, k.height);
     utils::hash_combine(seed, (int)k.usage);
     utils::hash_combine(seed, (int)k.format);
+    utils::hash_combine(seed, k.depth_compare);
     utils::hash_combine(seed, (int)k.mipmap_level);
 
     utils::hash_combine(seed, (int)k.sample.wrapS);

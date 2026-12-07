@@ -56,6 +56,9 @@ public:
         bool                     use_active_camera_for_uniforms { false };
         bool                     use_active_camera_for_parallax { false };
         sprite_map_t             sprites_map;
+        // Optional normalized [offset_x, offset_y, scale_x, scale_y] viewport tile in [0, 1],
+        // used for rendering directional shadow cascades into quadrants of _rt_shadowAtlas.
+        std::optional<std::array<float, 4>> viewport_uv;
 
         // -----prepared
         // vulkan texs
