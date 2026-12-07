@@ -576,6 +576,7 @@ struct WPModelObject {
     std::string          model;
     int32_t              skin { 0 };
     bool                 reflected { false };
+    bool                 castshadow { true };
 
     bool FromJson(const nlohmann::json& json, fs::VFS&) {
         GET_JSON_NAME_VALUE_NOWARN(json, "name", name);
@@ -601,6 +602,7 @@ struct WPModelObject {
         GET_JSON_NAME_VALUE_NOWARN(json, "model", model);
         GET_JSON_NAME_VALUE_NOWARN(json, "skin", skin);
         GET_JSON_NAME_VALUE_NOWARN(json, "reflected", reflected);
+        GET_JSON_NAME_VALUE_NOWARN(json, "castshadow", castshadow);
         return ! model.empty();
     }
 };
@@ -1753,7 +1755,11 @@ bool LoadMaterial(fs::VFS& vfs, const wpscene::WPMaterial& wpmat, Scene* pScene,
 
     for (usize i = 0; i < textures.size(); i++) {
         std::string name = textures.at(i);
-        if (name == "_alias_lightCookie") name = "cookie/flashlight1";
+        if (name == "_alias_lightCookie") {
+            name = (pScene != nullptr && ! pScene->lightCookieTexture.empty())
+                       ? pScene->lightCookieTexture
+                       : "cookie/flashlight1";
+        }
         ParseSpecTexName(name, wpmat, pScene, *pWPShaderInfo);
         material.textures.push_back(name);
         material.defines.push_back("g_Texture" + std::to_string(i));
@@ -4564,6 +4570,7 @@ private:
         auto node = std::make_shared<SceneNode>();
         node->SetName(std::move(request.name));
         node->ID() = model_obj_.id;
+        node->SetCastShadow(model_obj_.castshadow);
         // Model chunks use the isolated model camera so authored 3D view transforms cannot move
         // legacy 2D perspective particles that still render through `global_perspective`.
         node->SetCamera(std::string(kSceneModelPerspectiveCameraName));
@@ -6181,6 +6188,19 @@ void ParseLightObj(ParseContext& context, wpscene::WPLightObject& light_obj) {
     auto& light = *(context.scene->lights.back());
     context.scene->objectRuntimeLights[light_obj.id].push_back(&light);
     light.setNode(node);
+    light.setType(SceneLight::ParseType(light_obj.light));
+    light.setExponent(light_obj.exponent);
+    light.setConeAngles(light_obj.coneinner, light_obj.coneouter);
+    light.setCastShadow(light_obj.castshadow);
+    light.setCascadeDistances(
+        light_obj.cascadedistance0, light_obj.cascadedistance1, light_obj.cascadedistance2);
+    light.setLightSourceSize(light_obj.lightsourcesize);
+    if (! light_obj.cookie.empty()) {
+        light.setCookieTexture(light_obj.cookie);
+        if (context.scene->lightCookieTexture.empty()) {
+            context.scene->lightCookieTexture = light_obj.cookie;
+        }
+    }
 
     AttachNodeToScene(context, node, light_obj.parent, light_obj.name);
     context.object_nodes[light_obj.id] = node;
@@ -8542,6 +8562,34 @@ std::shared_ptr<Scene> WPSceneParser::Parse(std::string_view scene_id, const std
     }
 
     ApplyMissingImageParallaxFallbacks(context, wp_objs);
+
+    // Activate directional cascaded shadow atlas when a shadow-casting directional light exists.
+    {
+        const SceneLight* shadow_dir_light = nullptr;
+        for (const auto& light : context.scene->lights) {
+            if (light->type() == SceneLight::Type::Directional && light->castShadow()) {
+                shadow_dir_light = light.get();
+                break;
+            }
+        }
+        if (shadow_dir_light != nullptr) {
+            context.scene->shadowState.active            = true;
+            context.scene->shadowState.has_directional   = true;
+            context.scene->shadowState.directional_dir   = shadow_dir_light->worldDirection();
+            context.scene->shadowState.directional_color = shadow_dir_light->colorIntensity();
+            context.scene->shadowState.atlas_size        = kShadowAtlasSize;
+            context.scene->renderTargets["_rt_shadowAtlas"] = {
+                .width      = static_cast<i32>(kShadowAtlasSize),
+                .height     = static_cast<i32>(kShadowAtlasSize),
+                .mapWidth   = static_cast<i32>(kShadowAtlasSize),
+                .mapHeight  = static_cast<i32>(kShadowAtlasSize),
+                .allowReuse = true,
+                .withDepth  = true,
+                .depthCompare = true,
+                .bind       = { .enable = false, .screen = false },
+            };
+        }
+    }
 
     RegisterSceneScripts(context, json);
 

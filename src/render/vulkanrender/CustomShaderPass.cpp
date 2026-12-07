@@ -1742,6 +1742,25 @@ void CustomShaderPass::execute(const Device& device, RenderingResources& rr) {
         .maxDepth = 1.0f,
     };
     VkRect2D scissor { { 0, 0 }, { outext.width, outext.height } };
+    if (m_desc.viewport_uv.has_value()) {
+        const auto& uv = *m_desc.viewport_uv;
+        const float vx = uv[0] * static_cast<float>(outext.width);
+        const float vy = uv[1] * static_cast<float>(outext.height);
+        const float vw = std::max(1.0f, uv[2] * static_cast<float>(outext.width));
+        const float vh = std::max(1.0f, uv[3] * static_cast<float>(outext.height));
+        viewport = VkViewport {
+            .x        = vx,
+            .y        = vy + vh,
+            .width    = vw,
+            .height   = -vh,
+            .minDepth = 0.0f,
+            .maxDepth = 1.0f,
+        };
+        scissor = VkRect2D {
+            .offset = { static_cast<int32_t>(vx), static_cast<int32_t>(vy) },
+            .extent = { static_cast<uint32_t>(vw), static_cast<uint32_t>(vh) },
+        };
+    }
 
     cmd.SetViewport(0, viewport);
     cmd.SetScissor(0, scissor);

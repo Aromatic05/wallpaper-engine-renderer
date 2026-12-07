@@ -36,6 +36,17 @@ bool WPLightObject::FromJson(const nlohmann::json& json,  fs::VFS&) {
     GET_JSON_NAME_VALUE(json, "light", light);
     GET_JSON_NAME_VALUE(json, "radius", radius);
     GET_JSON_NAME_VALUE(json, "intensity", intensity);
+    GET_JSON_NAME_VALUE_NOWARN(json, "exponent", exponent);
+    GET_JSON_NAME_VALUE_NOWARN(json, "coneinner", coneinner);
+    if (! json.contains("coneinner")) GET_JSON_NAME_VALUE_NOWARN(json, "coneangle", coneinner);
+    GET_JSON_NAME_VALUE_NOWARN(json, "coneouter", coneouter);
+    GET_JSON_NAME_VALUE_NOWARN(json, "castshadow", castshadow);
+    if (! json.contains("castshadow")) GET_JSON_NAME_VALUE_NOWARN(json, "shadow", castshadow);
+    GET_JSON_NAME_VALUE_NOWARN(json, "cascadedistance0", cascadedistance0);
+    GET_JSON_NAME_VALUE_NOWARN(json, "cascadedistance1", cascadedistance1);
+    GET_JSON_NAME_VALUE_NOWARN(json, "cascadedistance2", cascadedistance2);
+    GET_JSON_NAME_VALUE_NOWARN(json, "lightsourcesize", lightsourcesize);
+    GET_JSON_NAME_VALUE_NOWARN(json, "cookie", cookie);
     GET_JSON_NAME_VALUE_NOWARN(json, "visible", visible);
     if (json.contains("visible")) ReadVisibleBinding(json.at("visible"), &visible_binding);
     GET_JSON_NAME_VALUE_NOWARN(json, "id", id);

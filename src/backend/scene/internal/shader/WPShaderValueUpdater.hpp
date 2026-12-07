@@ -60,6 +60,7 @@ struct WPUniformInfo {
     // previous uniform surface even if they happen to declare similarly named values.
     bool has_model_LCP { false };
     bool has_LCR { false };
+    bool has_LIGHTING_V1 { false };
     bool has_EYE_POSITION { false };
     bool has_VIEWUP { false };
     bool has_VIEWRIGHT { false };

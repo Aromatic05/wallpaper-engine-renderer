@@ -1398,9 +1398,92 @@ inline std::string CommentOutRequireDirectives(const std::string& src) {
         const auto first_non_ws = line.find_first_not_of(" \t\r");
         if (first_non_ws != std::string_view::npos &&
             line.substr(first_non_ws).compare(0, 8, "#require") == 0) {
-            out.append(line.substr(0, first_non_ws));
-            out.append("//");
-            out.append(line.substr(first_non_ws));
+            const auto directive = line.substr(first_non_ws);
+            if (directive.find("LightingV1") != std::string_view::npos) {
+                out.append(R"glsl(
+// Expanded #require LightingV1
+uniform vec3 g_LightDirectionalDir;
+uniform vec3 g_LightDirectionalColor;
+uniform mat4 g_LightDirectionalShadowVP0;
+uniform mat4 g_LightDirectionalShadowVP1;
+uniform mat4 g_LightDirectionalShadowVP2;
+uniform vec4 g_LightDirectionalShadowAtlas0;
+uniform vec4 g_LightDirectionalShadowAtlas1;
+uniform vec4 g_LightDirectionalShadowAtlas2;
+uniform vec4 g_LightsPosition[4];
+uniform vec4 g_LightsColorRadius[4];
+uniform vec3 g_LightSpotPos;
+uniform vec3 g_LightSpotDir;
+uniform vec4 g_LightSpotColorRadius;
+uniform vec4 g_LightSpotCone;
+uniform mat4 g_LightSpotVP;
+
+vec3 PerformLighting_V1(vec3 worldPos, vec3 albedo, vec3 normal, vec3 viewDir,
+                        vec3 specularTint, vec3 baseReflectance, float roughness, float metallic) {
+    vec3 totalLight = CAST3(0.0);
+    if (dot(g_LightDirectionalColor, g_LightDirectionalColor) > 0.000001) {
+        float shadowFactor = 1.0;
+#if LIGHTS_SHADOW_MAPPING
+        vec4 c0 = CalculateProjectedCoordsCascades(worldPos, g_LightDirectionalShadowVP0);
+        if (c0.w < 0.5) {
+            shadowFactor = PerformShadowMapping(c0.xyz, g_LightDirectionalShadowAtlas0);
+        } else {
+            vec4 c1 = CalculateProjectedCoordsCascades(worldPos, g_LightDirectionalShadowVP1);
+            if (c1.w < 0.5) {
+                shadowFactor = PerformShadowMapping(c1.xyz, g_LightDirectionalShadowAtlas1);
+            } else {
+                vec4 c2 = CalculateProjectedCoordsCascades(worldPos, g_LightDirectionalShadowVP2);
+                if (c2.w < 0.5) {
+                    shadowFactor = PerformShadowMapping(c2.xyz, g_LightDirectionalShadowAtlas2);
+                }
+            }
+        }
+#endif
+        totalLight += ComputePBRLightShadowInfinite(
+            normal, normalize(-g_LightDirectionalDir), viewDir, albedo,
+            g_LightDirectionalColor, specularTint, baseReflectance, roughness, metallic, shadowFactor);
+    }
+    for (int i = 0; i < 4; ++i) {
+        vec3 lcol = g_LightsColorRadius[i].rgb;
+        float lrad = g_LightsColorRadius[i].w;
+        if (lrad > 0.0001 && dot(lcol, lcol) > 0.000001) {
+            vec3 lvec = g_LightsPosition[i].xyz - worldPos;
+            totalLight += ComputePBRLightShadow(
+                normal, lvec, viewDir, albedo, lcol, lrad, 2.0,
+                specularTint, baseReflectance, roughness, metallic, 1.0);
+        }
+    }
+    if (g_LightSpotColorRadius.w > 0.0001 &&
+        dot(g_LightSpotColorRadius.rgb, g_LightSpotColorRadius.rgb) > 0.000001) {
+        vec3 lvec = g_LightSpotPos - worldPos;
+        vec3 ldir = normalize(lvec);
+        float cosTheta = dot(-ldir, normalize(g_LightSpotDir));
+        float spotFactor = smoothstep(g_LightSpotCone.y, g_LightSpotCone.x, cosTheta);
+#if LIGHTS_COOKIE
+        if (g_LightSpotCone.w > 0.5 && spotFactor > 0.0001) {
+            vec3 cookieUV = CalculateProjectedCoords(worldPos, g_LightSpotVP);
+            if (cookieUV.x >= 0.0 && cookieUV.x <= 1.0 && cookieUV.y >= 0.0 && cookieUV.y <= 1.0) {
+                spotFactor *= texSample2D(COOKIE_SAMPLER, cookieUV.xy).r;
+            } else {
+                spotFactor = 0.0;
+            }
+        }
+#endif
+        if (spotFactor > 0.0001) {
+            totalLight += ComputePBRLightShadow(
+                normal, lvec, viewDir, albedo, g_LightSpotColorRadius.rgb,
+                g_LightSpotColorRadius.w, g_LightSpotCone.z,
+                specularTint, baseReflectance, roughness, metallic, spotFactor);
+        }
+    }
+    return totalLight;
+}
+)glsl");
+            } else {
+                out.append(line.substr(0, first_non_ws));
+                out.append("//");
+                out.append(directive);
+            }
         } else {
             out.append(line);
         }

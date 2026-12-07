@@ -1116,6 +1116,48 @@ static std::unique_ptr<rg::RenderGraph> SceneToRenderGraphImpl(
              scene.detachedEffectSourceNodesByWorldNode.size(),
              scene.detachedEffectSourceNodes.size(),
              include_hidden_for_pipeline_warmup ? "true" : "false");
+    if (scene.shadowState.active && scene.renderTargets.count("_rt_shadowAtlas") != 0) {
+        std::vector<SceneNode*> shadow_casters;
+        std::function<void(SceneNode*)> collect_casters = [&](SceneNode* n) {
+            if (n == nullptr) return;
+            if (n->CastShadow() && n->HasMaterial() && n->Mesh() != nullptr) {
+                shadow_casters.push_back(n);
+            }
+            for (const auto& child : n->GetChildren()) {
+                collect_casters(child.get());
+            }
+        };
+        collect_casters(scene.sceneGraph.get());
+
+        if (! shadow_casters.empty()) {
+            const auto shadow_desc = rg::createTexDesc("_rt_shadowAtlas", &scene);
+            rg::addClearPass(*rgraph, shadow_desc, { 1.0f, 1.0f, 1.0f, 1.0f });
+            for (uint32_t c = 0; c < kShadowCascadeCount; ++c) {
+                for (usize i = 0; i < shadow_casters.size(); ++i) {
+                    SceneNode* caster      = shadow_casters[i];
+                    const bool clear_depth = (c == 0 && i == 0);
+                    rgraph->addPass<vulkan::CustomShaderPass>(
+                        "shadow_cascade_" + std::to_string(c),
+                        rg::PassNode::Type::CustomShader,
+                        [&scene, caster, c, clear_depth, shadow_desc](
+                            rg::RenderGraphBuilder& builder, vulkan::CustomShaderPass::Desc& pdesc) {
+                            auto* out_node    = builder.createTexNode(shadow_desc, true);
+                            builder.write(out_node);
+                            pdesc.scene       = &scene;
+                            pdesc.node        = caster;
+                            pdesc.layer_id    = caster->ID();
+                            pdesc.output      = out_node->key();
+                            pdesc.model_pass  = true;
+                            pdesc.depth_test  = true;
+                            pdesc.depth_write = true;
+                            pdesc.clear_depth = clear_depth;
+                            const auto& tile  = scene.shadowState.atlas_transforms[c];
+                            pdesc.viewport_uv = std::array<float, 4> { tile.x(), tile.y(), tile.z(), tile.w() };
+                        });
+                }
+            }
+        }
+    }
     ToGraphPass(scene.sceneGraph.get(), SpecTex_Default, scene.sceneGraph->ID(), extra);
 
     for (auto& info : extra.link_info) {

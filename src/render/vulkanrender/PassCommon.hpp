@@ -57,6 +57,7 @@ inline TextureKey ToTexKey(wallpaper::SceneRenderTarget rt) {
         .format       = wallpaper::TextureFormat::RGBA8,
         .sample       = rt.sample,
         .mipmap_level = rt.mipmap_level,
+        .depth_compare = rt.depthCompare,
     };
 }
 } // namespace vulkan
