@@ -56,8 +56,9 @@ cmake --build build-check -j2 --target sceneviewer
   - [x] Renderers (Sprite, Rope, Spritetrail; `ropetrail` currently maps to `spritetrail`)
   - [x] Emitters (Box, Sphere, Warmup)
   - [ ] Layer Image Emitter (`layerimage`)
-  - [x] Core Initializers (9/16) & Operators (12/24)
-  - [ ] Advanced Initializers (HSV/Color list/Remap/Event inherit) & Operators (Boids/Cap velocity/Collision)
+  - [x] Initializers (13/16: incl. HSV color random, Color list, Position offset random, Position between control points)
+  - [x] Operators (18/24: incl. Cap velocity, Maintain distance, Reduce movement near control point, Vortex v2, Collision plane/sphere/bounds)
+  - [ ] Remaining Initializers (Inherit CP velocity/Remap/Event inherit) & Operators (Boids/Maintain between CPs/Remap/Event inherit/Collision quad & model)
   - [x] Control Points & Mouse Follow
   - [x] Children emitters
   - [x] Audio Response
