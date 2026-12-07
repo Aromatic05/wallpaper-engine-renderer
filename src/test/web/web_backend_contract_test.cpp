@@ -528,5 +528,60 @@ int main() {
     }
     requireAt(sawMissingHelperDiagnostic, "missing helper diagnostic content");
 
+    // Verify WebBackend forwards MPRIS MediaState updates to the browser host
+    // via PushMediaEvent (status/properties/playback/thumbnail) and deduplicates unchanged events.
+    {
+        auto mediaHost = std::make_shared<wallpaper::test::MockWebBrowserHost>();
+        auto mediaBackend =
+            wallpaper::CreateWebBackend(wallpaper::BackendContext {}, services);
+        requireAt(static_cast<bool>(mediaBackend), "media web backend create");
+        auto* mediaRaw = static_cast<wallpaper::WebBackend*>(mediaBackend.value().get());
+        mediaRaw->testSetBrowserHost(mediaHost);
+
+        auto mediaState = std::make_shared<wallpaper::MediaState>();
+        mediaState->playbackState = 1;
+        mediaState->title         = "Song \"A\"";
+        mediaState->artist        = "Artist";
+        mediaState->hasThumbnail  = true;
+        mediaState->primaryColor  = { 1.0f, 0.0f, 0.5f };
+
+        auto setRes = mediaRaw->setProperty(
+            wallpaper::WE_SCENE_PROPERTY_MEDIA_STATE,
+            std::static_pointer_cast<void>(mediaState));
+        requireAt(static_cast<bool>(setRes), "web setProperty media.state");
+        requireAt(mediaHost->media_events.size() == 4, "web initial 4 media events");
+        requireAt(mediaHost->media_events[0].first == "status" &&
+                      mediaHost->media_events[0].second.find("\"enabled\":true") != std::string::npos,
+                  "web media status enabled");
+        requireAt(mediaHost->media_events[1].first == "properties" &&
+                      mediaHost->media_events[1].second.find("Song \\\"A\\\"") != std::string::npos,
+                  "web media properties escaped title");
+        requireAt(mediaHost->media_events[2].first == "playback" &&
+                      mediaHost->media_events[2].second.find("\"state\":1") != std::string::npos,
+                  "web media playback state");
+        requireAt(mediaHost->media_events[3].first == "thumbnail" &&
+                      mediaHost->media_events[3].second.find("#ff0080") != std::string::npos,
+                  "web media thumbnail primary hex color");
+
+        // Re-sending identical state emits nothing; changing playback emits only playback.
+        mediaHost->media_events.clear();
+        requireAt(static_cast<bool>(mediaRaw->setProperty(
+                      wallpaper::WE_SCENE_PROPERTY_MEDIA_STATE,
+                      std::static_pointer_cast<void>(mediaState))),
+                  "web unchanged media state");
+        requireAt(mediaHost->media_events.empty(), "web deduplicates unchanged media state");
+
+        auto pausedState = std::make_shared<wallpaper::MediaState>(*mediaState);
+        pausedState->playbackState = 2;
+        requireAt(static_cast<bool>(mediaRaw->setProperty(
+                      wallpaper::WE_SCENE_PROPERTY_MEDIA_STATE,
+                      std::static_pointer_cast<void>(pausedState))),
+                  "web paused media state");
+        requireAt(mediaHost->media_events.size() == 1 &&
+                      mediaHost->media_events[0].first == "playback" &&
+                      mediaHost->media_events[0].second.find("\"state\":2") != std::string::npos,
+                  "web emits only changed playback state");
+    }
+
     return 0;
 }

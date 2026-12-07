@@ -37,6 +37,7 @@ public:
     void SetPaused(bool paused) override;
     void ApplyUserProperty(std::string_view key, std::string_view value_json) override;
     void PushAudioData(const float* data, std::size_t count) override;
+    void PushMediaEvent(std::string_view event_type, std::string_view payload_json) override;
     bool ShouldExit() const override;
     void RequestClose() override;
     void Shutdown() override;

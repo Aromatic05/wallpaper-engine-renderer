@@ -11,7 +11,9 @@
 #include "wallpaper/web/WebTypes.hpp"
 
 #include <drm/drm_fourcc.h>
+#include <nlohmann/json.hpp>
 
+#include <cstdio>
 #include <cstdlib>
 #include <filesystem>
 #include <cmath>
@@ -55,6 +57,21 @@ bool ConsumerAcceptsWebDmabuf(const RenderInitInfo& info, const DmaBufFrame& fra
     if (! info.consumer_dmabuf_formats_known) return true;
     return SupportsDmabufFormat(
         info.consumer_dmabuf_formats, WebDrmFourcc(frame.format), WebDrmModifier(frame.modifier));
+}
+
+bool IsWebMediaEnabled(const MediaState& state) {
+    return state.playbackState != 0 || ! state.title.empty() || ! state.artist.empty() ||
+           state.hasThumbnail;
+}
+
+std::string RgbFloatToHex(const std::array<float, 3>& rgb) {
+    auto to_u8 = [](float v) -> unsigned {
+        const float clamped = std::clamp(v, 0.0f, 1.0f);
+        return static_cast<unsigned>(std::lround(clamped * 255.0f));
+    };
+    char buf[16];
+    std::snprintf(buf, sizeof(buf), "#%02x%02x%02x", to_u8(rgb[0]), to_u8(rgb[1]), to_u8(rgb[2]));
+    return std::string(buf);
 }
 } // namespace
 
@@ -365,6 +382,9 @@ Result<void> WebBackend::start() {
     if (m_audioSamples && ! m_audioSamples->empty()) {
         m_browserHost->PushAudioData(m_audioSamples->data(), m_audioSamples->size());
     }
+    if (m_mediaState) {
+        pushMediaState(*m_mediaState, true);
+    }
 
     m_sharedState->readyState.store(BackendReadyState::OutputReady);
     m_sharedState->contentStateChanged.store(true);
@@ -403,6 +423,7 @@ Result<void> WebBackend::stop() {
     m_paused                 = false;
     m_started                = false;
     m_acceleratedPaintActive = false;
+    m_dispatchedMediaState.reset();
     m_forceSoftwarePaint     = false;
     m_browserRestartRequested.store(false);
     m_forceSoftwareRestartRequested.store(false);
@@ -436,6 +457,14 @@ Result<void> WebBackend::setProperty(std::string_view name, PropertyValue value)
             m_audioSamples = std::static_pointer_cast<std::vector<float>>(*object);
             if (m_browserHost && m_audioSamples && ! m_audioSamples->empty()) {
                 m_browserHost->PushAudioData(m_audioSamples->data(), m_audioSamples->size());
+            }
+            return Result<void>::success();
+        }
+    } else if (name == WE_SCENE_PROPERTY_MEDIA_STATE) {
+        if (const auto* object = std::get_if<PropertyObject>(&value); object && *object) {
+            m_mediaState = std::static_pointer_cast<MediaState>(*object);
+            if (m_browserHost && m_mediaState) {
+                pushMediaState(*m_mediaState, ! m_dispatchedMediaState.has_value());
             }
             return Result<void>::success();
         }
@@ -526,6 +555,9 @@ Result<void> WebBackend::reopenBrowserHost() {
     if (m_audioSamples && ! m_audioSamples->empty()) {
         m_browserHost->PushAudioData(m_audioSamples->data(), m_audioSamples->size());
     }
+    if (m_mediaState) {
+        pushMediaState(*m_mediaState, true);
+    }
     m_browserHost->SetPaused(m_paused);
     m_acceleratedPaintActive = acceleratedPaint;
     m_sharedState->acceleratedFrameSeen.store(false);
@@ -613,5 +645,63 @@ void WebBackend::testSetBrowserHost(std::shared_ptr<WebBrowserHost> host) {
 
 void WebBackend::appendDiagnostic(DiagnosticSeverity severity, std::string message) {
     m_diagnostics.append(severity, "backend.web", std::move(message));
+}
+
+void WebBackend::pushMediaState(const MediaState& state, bool force_all) {
+    if (! m_browserHost) return;
+
+    const bool  prev_present = m_dispatchedMediaState.has_value();
+    const auto& prev         = m_dispatchedMediaState;
+
+    const bool status_changed =
+        force_all || ! prev_present || IsWebMediaEnabled(*prev) != IsWebMediaEnabled(state);
+    if (status_changed) {
+        nlohmann::json payload = { { "enabled", IsWebMediaEnabled(state) } };
+        m_browserHost->PushMediaEvent("status", payload.dump());
+    }
+
+    const bool properties_changed =
+        force_all || ! prev_present || prev->title != state.title || prev->artist != state.artist ||
+        prev->subTitle != state.subTitle || prev->albumTitle != state.albumTitle ||
+        prev->albumArtist != state.albumArtist || prev->genres != state.genres ||
+        prev->contentType != state.contentType;
+    if (properties_changed) {
+        nlohmann::json payload = {
+            { "title", state.title },
+            { "artist", state.artist },
+            { "subTitle", state.subTitle },
+            { "albumTitle", state.albumTitle },
+            { "albumArtist", state.albumArtist },
+            { "genres", state.genres },
+            { "contentType", state.contentType },
+        };
+        m_browserHost->PushMediaEvent("properties", payload.dump());
+    }
+
+    const bool playback_changed =
+        force_all || ! prev_present || prev->playbackState != state.playbackState;
+    if (playback_changed) {
+        nlohmann::json payload = { { "state", state.playbackState } };
+        m_browserHost->PushMediaEvent("playback", payload.dump());
+    }
+
+    const bool thumbnail_changed =
+        force_all || ! prev_present || prev->hasThumbnail != state.hasThumbnail ||
+        prev->primaryColor != state.primaryColor || prev->secondaryColor != state.secondaryColor ||
+        prev->tertiaryColor != state.tertiaryColor || prev->textColor != state.textColor ||
+        prev->highContrastColor != state.highContrastColor;
+    if (thumbnail_changed) {
+        nlohmann::json payload = {
+            { "thumbnail", "" },
+            { "primaryColor", RgbFloatToHex(state.primaryColor) },
+            { "secondaryColor", RgbFloatToHex(state.secondaryColor) },
+            { "tertiaryColor", RgbFloatToHex(state.tertiaryColor) },
+            { "textColor", RgbFloatToHex(state.textColor) },
+            { "highContrastColor", RgbFloatToHex(state.highContrastColor) },
+        };
+        m_browserHost->PushMediaEvent("thumbnail", payload.dump());
+    }
+
+    m_dispatchedMediaState = state;
 }
 } // namespace wallpaper

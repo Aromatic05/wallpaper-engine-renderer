@@ -547,7 +547,7 @@ int32_t we_session_set_media_state(we_session_t* session,
                                    const we_media_state_v1* media_state) {
     auto* state = as_state(session);
     if (! state || ! state->session || ! state->sourceSet) return -1;
-    if (state->sourceType != wallpaper::BackendType::WEScene) {
+    if (state->sourceType == wallpaper::BackendType::Video) {
         const auto unsupported = unsupported_runtime_setting("media state", state->sourceType);
         return to_error_with_diagnostic(state, "abi.media", unsupported);
     }

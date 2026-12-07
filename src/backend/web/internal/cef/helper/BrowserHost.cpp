@@ -346,6 +346,25 @@ void CefWebBrowserHost::PushAudioData(const float* data, std::size_t count) {
     frame->ExecuteJavaScript(snippet, "wallpaper://internal/push_audio.js", 0);
 }
 
+void CefWebBrowserHost::PushMediaEvent(std::string_view event_type,
+                                       std::string_view payload_json) {
+    if (! impl_) return;
+    if (! impl_->client || event_type.empty() || payload_json.empty()) return;
+    auto b = impl_->client->GetBrowser();
+    if (! b) return;
+    auto frame = b->GetMainFrame();
+    if (! frame) return;
+
+    std::string snippet;
+    snippet.reserve(event_type.size() + payload_json.size() + 64);
+    snippet += "(function(){if(!window.__weweb_pushMedia)return;window.__weweb_pushMedia('";
+    snippet += event_type;
+    snippet += "',";
+    snippet += payload_json;
+    snippet += ");})();";
+    frame->ExecuteJavaScript(snippet, "wallpaper://internal/push_media.js", 0);
+}
+
 bool CefWebBrowserHost::ShouldExit() const { return impl_ ? impl_->should_exit.load() : false; }
 
 void CefWebBrowserHost::RequestClose() {
