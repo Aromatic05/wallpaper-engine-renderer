@@ -155,6 +155,145 @@ inline void ApplySurfaceCollisionResponse(Particle& p, const Vector3d& normal, d
     }
 }
 
+enum class RemapChannel {
+    Lifetime,
+    Size,
+    Alpha,
+    Speed,
+    PositionX,
+    PositionY,
+    PositionZ,
+    ColorR,
+    ColorG,
+    ColorB,
+};
+
+enum class RemapOperation {
+    Replace,
+    Multiply,
+    Add,
+};
+
+struct RemapSpec {
+    RemapChannel   source { RemapChannel::Lifetime };
+    RemapChannel   target { RemapChannel::Alpha };
+    float          source_min { 0.0f };
+    float          source_max { 1.0f };
+    float          target_min { 0.0f };
+    float          target_max { 1.0f };
+    bool           clamp { true };
+    RemapOperation operation { RemapOperation::Replace };
+
+    static RemapChannel ParseChannel(std::string_view name, RemapChannel fallback) {
+        if (name == "lifetime" || name == "age") return RemapChannel::Lifetime;
+        if (name == "size" || name == "radius") return RemapChannel::Size;
+        if (name == "alpha" || name == "opacity") return RemapChannel::Alpha;
+        if (name == "speed" || name == "velocity") return RemapChannel::Speed;
+        if (name == "positionx" || name == "x") return RemapChannel::PositionX;
+        if (name == "positiony" || name == "y") return RemapChannel::PositionY;
+        if (name == "positionz" || name == "z") return RemapChannel::PositionZ;
+        if (name == "colorr" || name == "r") return RemapChannel::ColorR;
+        if (name == "colorg" || name == "g") return RemapChannel::ColorG;
+        if (name == "colorb" || name == "b") return RemapChannel::ColorB;
+        return fallback;
+    }
+
+    static RemapSpec ReadFromJson(const nlohmann::json& j) {
+        RemapSpec   spec;
+        std::string src_name, dst_name, op_name;
+        GET_JSON_NAME_VALUE_NOWARN(j, "source", src_name);
+        GET_JSON_NAME_VALUE_NOWARN(j, "target", dst_name);
+        GET_JSON_NAME_VALUE_NOWARN(j, "operation", op_name);
+        GET_JSON_NAME_VALUE_NOWARN(j, "sourcemin", spec.source_min);
+        GET_JSON_NAME_VALUE_NOWARN(j, "sourcemax", spec.source_max);
+        GET_JSON_NAME_VALUE_NOWARN(j, "targetmin", spec.target_min);
+        GET_JSON_NAME_VALUE_NOWARN(j, "targetmax", spec.target_max);
+        GET_JSON_NAME_VALUE_NOWARN(j, "clamp", spec.clamp);
+        spec.source = ParseChannel(src_name, RemapChannel::Lifetime);
+        spec.target = ParseChannel(dst_name, RemapChannel::Alpha);
+        if (op_name == "multiply") spec.operation = RemapOperation::Multiply;
+        else if (op_name == "add") spec.operation = RemapOperation::Add;
+        return spec;
+    }
+};
+
+inline double ReadParticleChannel(const Particle& p, RemapChannel ch, bool init_stage) {
+    switch (ch) {
+    case RemapChannel::Lifetime: return init_stage ? p.init.lifetime : PM::LifetimePos(p);
+    case RemapChannel::Size: return p.size;
+    case RemapChannel::Alpha: return p.alpha;
+    case RemapChannel::Speed: return PM::GetVelocity(p).cast<double>().norm();
+    case RemapChannel::PositionX: return p.position.x();
+    case RemapChannel::PositionY: return p.position.y();
+    case RemapChannel::PositionZ: return p.position.z();
+    case RemapChannel::ColorR: return p.color.x();
+    case RemapChannel::ColorG: return p.color.y();
+    case RemapChannel::ColorB: return p.color.z();
+    }
+    return 0.0;
+}
+
+inline void ApplyParticleRemap(Particle& p, const RemapSpec& spec, bool init_stage) {
+    const double src_val  = ReadParticleChannel(p, spec.source, init_stage);
+    const double src_span = static_cast<double>(spec.source_max) - static_cast<double>(spec.source_min);
+    double       t        = std::abs(src_span) > 1e-9
+                                ? (src_val - static_cast<double>(spec.source_min)) / src_span
+                                : 0.0;
+    if (spec.clamp) t = std::clamp(t, 0.0, 1.0);
+    const double mapped = algorism::lerp(t, spec.target_min, spec.target_max);
+
+    auto combine = [op = spec.operation, mapped](double current) {
+        switch (op) {
+        case RemapOperation::Multiply: return current * mapped;
+        case RemapOperation::Add: return current + mapped;
+        case RemapOperation::Replace:
+        default: return mapped;
+        }
+    };
+
+    switch (spec.target) {
+    case RemapChannel::Lifetime:
+        if (init_stage) PM::InitLifetime(p, static_cast<float>(std::max(0.0, combine(p.lifetime))));
+        else p.lifetime = static_cast<float>(std::max(0.0, combine(p.lifetime)));
+        break;
+    case RemapChannel::Size: {
+        const double v = std::max(0.0, combine(p.size));
+        if (init_stage) PM::InitSize(p, v);
+        else p.size = static_cast<float>(v);
+        break;
+    }
+    case RemapChannel::Alpha: {
+        const double v = std::clamp(combine(p.alpha), 0.0, 1.0);
+        if (init_stage) PM::InitAlpha(p, v);
+        else p.alpha = static_cast<float>(v);
+        break;
+    }
+    case RemapChannel::Speed: {
+        const Vector3d vel   = PM::GetVelocity(p).cast<double>();
+        const double   speed = vel.norm();
+        if (speed > kControlPointForceMinDistance) {
+            PM::InitVelocity(p, vel * (std::max(0.0, combine(speed)) / speed));
+        }
+        break;
+    }
+    case RemapChannel::PositionX: p.position.x() = static_cast<float>(combine(p.position.x())); break;
+    case RemapChannel::PositionY: p.position.y() = static_cast<float>(combine(p.position.y())); break;
+    case RemapChannel::PositionZ: p.position.z() = static_cast<float>(combine(p.position.z())); break;
+    case RemapChannel::ColorR:
+        p.color.x() = static_cast<float>(std::clamp(combine(p.color.x()), 0.0, 1.0));
+        if (init_stage) p.init.color.x() = p.color.x();
+        break;
+    case RemapChannel::ColorG:
+        p.color.y() = static_cast<float>(std::clamp(combine(p.color.y()), 0.0, 1.0));
+        if (init_stage) p.init.color.y() = p.color.y();
+        break;
+    case RemapChannel::ColorB:
+        p.color.z() = static_cast<float>(std::clamp(combine(p.color.z()), 0.0, 1.0));
+        if (init_stage) p.init.color.z() = p.color.z();
+        break;
+    }
+}
+
 } // namespace
 
 struct SingleRandom {
@@ -469,6 +608,33 @@ ParticleInitOp WPParticleParser::genParticleInitOp(const nlohmann::json& wpj) {
                     rel -= dir * rel.dot(dir);
                 }
                 PM::MoveTo(p, start + path * t + rel);
+            };
+        } else if (name == "remapinitialvalue") {
+            const RemapSpec spec = RemapSpec::ReadFromJson(wpj);
+            return [=](Particle& p, const ParticleInitInfo&) {
+                ApplyParticleRemap(p, spec, true);
+            };
+        } else if (name == "inheritcontrolpointvelocity") {
+            int32_t cp { 0 };
+            float   scale { 1.0f };
+            GET_JSON_NAME_VALUE_NOWARN(wpj, "controlpoint", cp);
+            GET_JSON_NAME_VALUE_NOWARN(wpj, "scale", scale);
+            bool     has_prev { false };
+            double   prev_duration { 0.0 };
+            Vector3d prev_offset = Vector3d::Zero();
+            return [=](Particle& p, const ParticleInitInfo& info) mutable {
+                if (cp < 0 || static_cast<usize>(cp) >= info.controlpoints.size()) return;
+                const Vector3d current = info.controlpoints[static_cast<usize>(cp)].offset;
+                if (has_prev) {
+                    const double dt = info.duration - prev_duration;
+                    if (dt > 1e-6) {
+                        const Vector3d cp_vel = (current - prev_offset) / dt;
+                        PM::ChangeVelocity(p, cp_vel * static_cast<double>(scale));
+                    }
+                }
+                prev_offset   = current;
+                prev_duration = info.duration;
+                has_prev      = true;
             };
         }
     } while (false);
@@ -1118,6 +1284,143 @@ WPParticleParser::genParticleOperatorOp(const nlohmann::json&                   
                             PM::InitVelocity(p, vel);
                         }
                     }
+                }
+            };
+        } else if (name == "maintaindistancebetweencontrolpoints") {
+            int32_t cp_start { 0 };
+            int32_t cp_end { 1 };
+            float   dist_min { 0.0f };
+            float   dist_max { 0.0f };
+            float   strength { 1.0f };
+            GET_JSON_NAME_VALUE_NOWARN(wpj, "controlpointstart", cp_start);
+            GET_JSON_NAME_VALUE_NOWARN(wpj, "controlpointend", cp_end);
+            GET_JSON_NAME_VALUE_NOWARN(wpj, "distancemin", dist_min);
+            GET_JSON_NAME_VALUE_NOWARN(wpj, "distancemax", dist_max);
+            GET_JSON_NAME_VALUE_NOWARN(wpj, "strength", strength);
+            const double min_d = std::max(0.0, static_cast<double>(dist_min));
+            const double max_d = std::max(min_d, static_cast<double>(dist_max));
+            const double blend = std::clamp(static_cast<double>(strength), 0.0, 1.0);
+            return [=](const ParticleInfo& info) {
+                if (info.controlpoints.empty() || max_d <= 0.0) return;
+                const usize s_idx =
+                    static_cast<usize>((cp_start < 0 ? 0 : cp_start) %
+                                       static_cast<int32_t>(info.controlpoints.size()));
+                const usize e_idx =
+                    static_cast<usize>((cp_end < 0 ? 0 : cp_end) %
+                                       static_cast<int32_t>(info.controlpoints.size()));
+                const Vector3d start   = info.controlpoints[s_idx].offset;
+                const Vector3d end     = info.controlpoints[e_idx].offset;
+                const Vector3d seg     = end - start;
+                const double   seg_len = seg.squaredNorm();
+                for (auto& p : info.particles) {
+                    const Vector3d pos = PM::GetPos(p).cast<double>();
+                    double         t   = 0.0;
+                    if (seg_len > kParticleDirectionMinVectorLengthSquared) {
+                        t = std::clamp((pos - start).dot(seg) / seg_len, 0.0, 1.0);
+                    }
+                    const Vector3d closest = start + seg * t;
+                    const Vector3d diff    = pos - closest;
+                    const double   dist    = diff.norm();
+                    if (dist <= kControlPointForceMinDistance) continue;
+                    double target_dist = dist;
+                    if (dist < min_d) target_dist = min_d;
+                    else if (dist > max_d) target_dist = max_d;
+                    else continue;
+                    const Vector3d target_pos = closest + diff * (target_dist / dist);
+                    PM::MoveTo(p, pos + (target_pos - pos) * blend);
+                }
+            };
+        } else if (name == "boids") {
+            float dist_min { 50.0f };
+            float dist_max { 150.0f };
+            float separation { 1.0f };
+            float alignment { 1.0f };
+            float cohesion { 1.0f };
+            float max_speed { 200.0f };
+            float strength { 100.0f };
+            GET_JSON_NAME_VALUE_NOWARN(wpj, "distancemin", dist_min);
+            GET_JSON_NAME_VALUE_NOWARN(wpj, "distancemax", dist_max);
+            GET_JSON_NAME_VALUE_NOWARN(wpj, "separation", separation);
+            GET_JSON_NAME_VALUE_NOWARN(wpj, "alignment", alignment);
+            GET_JSON_NAME_VALUE_NOWARN(wpj, "cohesion", cohesion);
+            GET_JSON_NAME_VALUE_NOWARN(wpj, "maxspeed", max_speed);
+            GET_JSON_NAME_VALUE_NOWARN(wpj, "strength", strength);
+            const double min_d     = std::max(0.0, static_cast<double>(dist_min));
+            const double max_d     = std::max(min_d, static_cast<double>(dist_max));
+            const double min_d_sq  = min_d * min_d;
+            const double max_d_sq  = max_d * max_d;
+            const double sep_w     = static_cast<double>(separation);
+            const double align_w   = static_cast<double>(alignment);
+            const double cohes_w   = static_cast<double>(cohesion);
+            const double max_s     = std::max(0.0, static_cast<double>(max_speed));
+            const double accel_mag = std::max(0.0, static_cast<double>(strength));
+            return [=](const ParticleInfo& info) {
+                const usize n = info.particles.size();
+                if (n < 2 || max_d_sq <= kParticleDirectionMinVectorLengthSquared) return;
+                std::vector<Vector3d> positions(n);
+                std::vector<Vector3d> velocities(n);
+                for (usize i = 0; i < n; ++i) {
+                    positions[i]  = PM::GetPos(info.particles[i]).cast<double>();
+                    velocities[i] = PM::GetVelocity(info.particles[i]).cast<double>();
+                }
+                for (usize i = 0; i < n; ++i) {
+                    Vector3d sep_sum   = Vector3d::Zero();
+                    Vector3d align_sum = Vector3d::Zero();
+                    Vector3d cohes_sum = Vector3d::Zero();
+                    usize    sep_cnt   = 0;
+                    usize    nbr_cnt   = 0;
+                    for (usize j = 0; j < n; ++j) {
+                        if (i == j) continue;
+                        const Vector3d diff = positions[i] - positions[j];
+                        const double   d_sq = diff.squaredNorm();
+                        if (d_sq > max_d_sq || d_sq <= kParticleDirectionMinVectorLengthSquared) {
+                            continue;
+                        }
+                        align_sum += velocities[j];
+                        cohes_sum += positions[j];
+                        ++nbr_cnt;
+                        if (d_sq < min_d_sq) {
+                            sep_sum += diff / std::sqrt(d_sq);
+                            ++sep_cnt;
+                        }
+                    }
+                    Vector3d steer = Vector3d::Zero();
+                    if (sep_cnt > 0 && sep_w != 0.0) {
+                        steer += (sep_sum / static_cast<double>(sep_cnt)) * sep_w;
+                    }
+                    if (nbr_cnt > 0) {
+                        const double inv = 1.0 / static_cast<double>(nbr_cnt);
+                        if (align_w != 0.0) {
+                            const Vector3d avg_vel = align_sum * inv;
+                            if (IsFiniteNonZeroVector(avg_vel)) {
+                                steer += avg_vel.normalized() * align_w;
+                            }
+                        }
+                        if (cohes_w != 0.0) {
+                            const Vector3d to_center = (cohes_sum * inv) - positions[i];
+                            if (IsFiniteNonZeroVector(to_center)) {
+                                steer += to_center.normalized() * cohes_w;
+                            }
+                        }
+                    }
+                    if (IsFiniteNonZeroVector(steer)) {
+                        PM::Accelerate(info.particles[i], steer.normalized() * accel_mag,
+                                       info.time_pass);
+                    }
+                    if (max_s > 0.0) {
+                        const Vector3d vel   = PM::GetVelocity(info.particles[i]).cast<double>();
+                        const double   speed = vel.norm();
+                        if (speed > max_s) {
+                            PM::InitVelocity(info.particles[i], vel * (max_s / speed));
+                        }
+                    }
+                }
+            };
+        } else if (name == "remapvalue") {
+            const RemapSpec spec = RemapSpec::ReadFromJson(wpj);
+            return [=](const ParticleInfo& info) {
+                for (auto& p : info.particles) {
+                    ApplyParticleRemap(p, spec, false);
                 }
             };
         }
