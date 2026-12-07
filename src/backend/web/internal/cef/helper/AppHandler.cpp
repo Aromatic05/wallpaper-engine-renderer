@@ -161,5 +161,33 @@ void AppHandler::OnContextCreated(CefRefPtr<CefBrowser> /*browser*/, CefRefPtr<C
         frame->ExecuteJavaScript(
             propertyBridge, "wallpaper://internal/property_bridge.js", 0);
     }
+
+    // Wallpaper Engine runs web wallpapers on D3D where `mediump`/`lowp` are 32-bit,
+    // whereas GLES drivers (e.g. NVIDIA) honour them as 16-bit floats which can
+    // overflow to Inf/NaN. Promote them to `highp` only when the context's
+    // `MEDIUM_FLOAT` precision is narrower than `HIGH_FLOAT`.
+    static const char kShaderPrecision[] =
+        "(function(){"
+        "  [window.WebGLRenderingContext, window.WebGL2RenderingContext].forEach(function(c){"
+        "    if (!c || c.prototype.__weweb_highp) return;"
+        "    var original = c.prototype.shaderSource, narrow = new WeakMap();"
+        "    function isNarrow(gl){"
+        "      if (!narrow.has(gl)){"
+        "        var m = gl.getShaderPrecisionFormat(gl.FRAGMENT_SHADER, gl.MEDIUM_FLOAT),"
+        "            h = gl.getShaderPrecisionFormat(gl.FRAGMENT_SHADER, gl.HIGH_FLOAT);"
+        "        narrow.set(gl, !!m && !!h && h.precision > m.precision);"
+        "      }"
+        "      return narrow.get(gl);"
+        "    }"
+        "    c.prototype.shaderSource = function(shader, source){"
+        "      if (arguments.length > 1 && isNarrow(this)){"
+        "        arguments[1] = String(source).replace(/\\b(?:mediump|lowp)\\b/g, 'highp');"
+        "      }"
+        "      return original.apply(this, arguments);"
+        "    };"
+        "    c.prototype.__weweb_highp = true;"
+        "  });"
+        "})();";
+    frame->ExecuteJavaScript(kShaderPrecision, "wallpaper://internal/shader_precision.js", 0);
 }
 } // namespace wallpaper

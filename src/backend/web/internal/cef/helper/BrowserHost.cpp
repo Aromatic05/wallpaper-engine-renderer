@@ -8,12 +8,27 @@
 #include <mutex>
 #include <thread>
 
+#include "include/cef_version.h"
+
 #include "backend/web/internal/cef/PropertyBridge.hpp"
 
 namespace wallpaper
 {
 namespace
 {
+#if defined(__linux__) && CEF_VERSION_MAJOR >= 156
+// CEF 156+ captures OSR frames into scanout buffers using the compositor's
+// modifiers; radeonsi picks a DCC modifier that can stall OSR frame delivery
+// (chromiumembedded/cef#4237). Preserve any AMD_DEBUG flags already set.
+void disableAmdDccForCefGpu() {
+    const char* cur   = std::getenv("AMD_DEBUG");
+    std::string flags = cur ? cur : "";
+    if (("," + flags + ",").find(",nodcc,") != std::string::npos) return;
+    flags += flags.empty() ? "nodcc" : ",nodcc";
+    ::setenv("AMD_DEBUG", flags.c_str(), 1);
+}
+#endif
+
 struct CefRuntimeState {
     std::mutex  mutex;
     std::size_t ref_count { 0 };
@@ -62,6 +77,11 @@ bool acquireCefRuntime(CefRefPtr<AppHandler> app, const WebBrowserHost::InitOpti
     app->SetRuntimeProfile(opts.runtime_profile);
     app->SetPreferredWindowSystem(opts.preferred_window_system);
     app->SetExtraCommandLineSwitches(opts.extra_command_line_switches);
+
+#if defined(__linux__) && CEF_VERSION_MAJOR >= 156
+    // The CEF GPU subprocess inherits the environment from CefInitialize.
+    disableAmdDccForCefGpu();
+#endif
 
     if (! CefInitialize(main_args, settings, app.get(), nullptr)) {
         std::fprintf(stderr, "web: CefInitialize failed\n");
