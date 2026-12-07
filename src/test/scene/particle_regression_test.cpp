@@ -337,5 +337,184 @@ int main() {
     TestRandomFrameUsesStableSpawnRandom();
     TestSimulationRateDoesNotChangeEmitterCadence();
     TestWorldSpaceGravityUsesOwnerBasis();
+
+    // P1 initializers: hsvcolorrandom, colorlist, positionoffsetrandom,
+    // mapsequencebetweencontrolpoints.
+    {
+        std::vector<wallpaper::ParticleControlpoint> cps(2);
+        cps[0].offset = { 0.0, 0.0, 0.0 };
+        cps[1].offset = { 100.0, 0.0, 0.0 };
+        wallpaper::ParticleInitInfo init_info {
+            .duration      = 0.0,
+            .controlpoints = cps,
+            .sequence      = 0,
+        };
+
+        auto hsv_op = WPParticleParser::genParticleInitOp(nlohmann::json {
+            { "name", "hsvcolorrandom" },
+            { "min", "120 1 1" },
+            { "max", "120 1 1" },
+        });
+        Particle p_hsv {};
+        hsv_op(p_hsv, init_info);
+        assert(Near(p_hsv.color.x(), 0.0f));
+        assert(Near(p_hsv.color.y(), 1.0f));
+        assert(Near(p_hsv.color.z(), 0.0f));
+
+        auto list_op = WPParticleParser::genParticleInitOp(nlohmann::json {
+            { "name", "colorlist" },
+            { "random", false },
+            { "colors", nlohmann::json::array({ "255 0 0", "0 0 255" }) },
+        });
+        Particle p_list0 {}, p_list1 {};
+        init_info.sequence = 0;
+        list_op(p_list0, init_info);
+        init_info.sequence = 1;
+        list_op(p_list1, init_info);
+        assert(Near(p_list0.color.x(), 1.0f) && Near(p_list0.color.z(), 0.0f));
+        assert(Near(p_list1.color.x(), 0.0f) && Near(p_list1.color.z(), 1.0f));
+
+        auto offset_op = WPParticleParser::genParticleInitOp(nlohmann::json {
+            { "name", "positionoffsetrandom" },
+            { "min", "10 -5 2" },
+            { "max", "10 -5 2" },
+        });
+        Particle p_off {};
+        offset_op(p_off, init_info);
+        assert(Near(p_off.position.x(), 10.0f));
+        assert(Near(p_off.position.y(), -5.0f));
+        assert(Near(p_off.position.z(), 2.0f));
+
+        auto between_op = WPParticleParser::genParticleInitOp(nlohmann::json {
+            { "name", "mapsequencebetweencontrolpoints" },
+            { "controlpointstart", 0 },
+            { "controlpointend", 1 },
+            { "count", 3 },
+            { "limitbehavior", "clamp" },
+        });
+        Particle p_mid {};
+        init_info.sequence = 1;
+        between_op(p_mid, init_info);
+        assert(Near(p_mid.position.x(), 50.0f));
+        Particle p_clamped {};
+        init_info.sequence = 9;
+        between_op(p_clamped, init_info);
+        assert(Near(p_clamped.position.x(), 100.0f));
+    }
+
+    // P1 operators: capvelocity, maintaindistancetocontrolpoint, reducemovementnearcontrolpoint,
+    // collisionplane, collisionsphere, collisionbounds.
+    {
+        wpscene::ParticleInstanceoverride over;
+        std::vector<wallpaper::ParticleControlpoint> cps(1);
+        cps[0].offset = { 0.0, 0.0, 0.0 };
+
+        auto cap_op = WPParticleParser::genParticleOperatorOp(
+            nlohmann::json { { "name", "capvelocity" }, { "minspeed", 10.0f }, { "maxspeed", 50.0f } },
+            over);
+        std::vector<Particle> cap_particles(2);
+        cap_particles[0].velocity = { 100.0f, 0.0f, 0.0f };
+        cap_particles[1].velocity = { 2.0f, 0.0f, 0.0f };
+        cap_op(wallpaper::ParticleInfo {
+            .particles     = cap_particles,
+            .controlpoints = cps,
+            .time          = 0.0,
+            .time_pass     = 0.1,
+        });
+        assert(Near(cap_particles[0].velocity.x(), 50.0f));
+        assert(Near(cap_particles[1].velocity.x(), 10.0f));
+
+        auto maintain_op = WPParticleParser::genParticleOperatorOp(
+            nlohmann::json { { "name", "maintaindistancetocontrolpoint" },
+                             { "controlpoint", 0 },
+                             { "distancemin", 20.0f },
+                             { "distancemax", 40.0f },
+                             { "strength", 1.0f } },
+            over);
+        std::vector<Particle> dist_particles(2);
+        dist_particles[0].position = { 80.0f, 0.0f, 0.0f };
+        dist_particles[1].position = { 5.0f, 0.0f, 0.0f };
+        maintain_op(wallpaper::ParticleInfo {
+            .particles     = dist_particles,
+            .controlpoints = cps,
+            .time          = 0.0,
+            .time_pass     = 0.1,
+        });
+        assert(Near(dist_particles[0].position.x(), 40.0f));
+        assert(Near(dist_particles[1].position.x(), 20.0f));
+
+        auto reduce_op = WPParticleParser::genParticleOperatorOp(
+            nlohmann::json { { "name", "reducemovementnearcontrolpoint" },
+                             { "controlpoint", 0 },
+                             { "distance", 100.0f },
+                             { "strength", 1.0f } },
+            over);
+        std::vector<Particle> reduce_particles(2);
+        reduce_particles[0].position = { 0.0f, 0.0f, 0.0f };
+        reduce_particles[0].velocity = { 10.0f, 0.0f, 0.0f };
+        reduce_particles[1].position = { 200.0f, 0.0f, 0.0f };
+        reduce_particles[1].velocity = { 10.0f, 0.0f, 0.0f };
+        reduce_op(wallpaper::ParticleInfo {
+            .particles     = reduce_particles,
+            .controlpoints = cps,
+            .time          = 0.0,
+            .time_pass     = 0.5,
+        });
+        assert(Near(reduce_particles[0].velocity.x(), 5.0f));
+        assert(Near(reduce_particles[1].velocity.x(), 10.0f));
+
+        auto plane_op = WPParticleParser::genParticleOperatorOp(
+            nlohmann::json { { "name", "collisionplane" },
+                             { "plane", "0 1 0" },
+                             { "distance", 0.0f },
+                             { "bounce", 0.5f },
+                             { "behavior", "bounce" } },
+            over);
+        std::vector<Particle> plane_particles(1);
+        plane_particles[0].position = { 0.0f, -4.0f, 0.0f };
+        plane_particles[0].velocity = { 10.0f, -20.0f, 0.0f };
+        plane_op(wallpaper::ParticleInfo {
+            .particles     = plane_particles,
+            .controlpoints = cps,
+            .time          = 0.0,
+            .time_pass     = 0.1,
+        });
+        assert(Near(plane_particles[0].position.y(), 0.0f));
+        assert(Near(plane_particles[0].velocity.y(), 10.0f));
+
+        auto sphere_op = WPParticleParser::genParticleOperatorOp(
+            nlohmann::json { { "name", "collisionsphere" },
+                             { "origin", "0 0 0" },
+                             { "radius", 10.0f },
+                             { "bounce", 1.0f } },
+            over);
+        std::vector<Particle> sphere_particles(1);
+        sphere_particles[0].position = { 5.0f, 0.0f, 0.0f };
+        sphere_particles[0].velocity = { -8.0f, 0.0f, 0.0f };
+        sphere_op(wallpaper::ParticleInfo {
+            .particles     = sphere_particles,
+            .controlpoints = cps,
+            .time          = 0.0,
+            .time_pass     = 0.1,
+        });
+        assert(Near(sphere_particles[0].position.x(), 10.0f));
+        assert(Near(sphere_particles[0].velocity.x(), 8.0f));
+
+        auto bounds_wrap_op = WPParticleParser::genParticleOperatorOp(
+            nlohmann::json { { "name", "collisionbounds" },
+                             { "boundsmin", "-10 -10 -10" },
+                             { "boundsmax", "10 10 10" },
+                             { "behavior", "wrap" } },
+            over);
+        std::vector<Particle> wrap_particles(1);
+        wrap_particles[0].position = { 12.0f, 0.0f, 0.0f };
+        bounds_wrap_op(wallpaper::ParticleInfo {
+            .particles     = wrap_particles,
+            .controlpoints = cps,
+            .time          = 0.0,
+            .time_pass     = 0.1,
+        });
+        assert(Near(wrap_particles[0].position.x(), -8.0f));
+    }
     return 0;
 }

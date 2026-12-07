@@ -63,6 +63,98 @@ inline Vector3d GenRandomVec3(const std::array<float, 3>& min, const std::array<
     return result;
 }
 
+inline std::array<double, 3> HsvToRgb(double h, double s, double v) {
+    // Accept either [0, 1] or [0, 360] hue conventions.
+    if (h > 1.0 || h < 0.0) {
+        h = std::fmod(h / 360.0, 1.0);
+        if (h < 0.0) h += 1.0;
+    }
+    s = std::clamp(s, 0.0, 1.0);
+    v = std::clamp(v, 0.0, 1.0);
+
+    const double sector = h * 6.0;
+    const int    i      = static_cast<int>(std::floor(sector)) % 6;
+    const double f      = sector - std::floor(sector);
+    const double p      = v * (1.0 - s);
+    const double q      = v * (1.0 - f * s);
+    const double t      = v * (1.0 - (1.0 - f) * s);
+
+    switch (i) {
+    case 0: return { v, t, p };
+    case 1: return { q, v, p };
+    case 2: return { p, v, t };
+    case 3: return { p, q, v };
+    case 4: return { t, p, v };
+    default: return { v, p, q };
+    }
+}
+
+enum class SequenceLimitBehavior {
+    Repeat,
+    Mirror,
+    Clamp,
+};
+
+inline SequenceLimitBehavior ParseSequenceLimitBehavior(const nlohmann::json& j) {
+    std::string mode;
+    GET_JSON_NAME_VALUE_NOWARN(j, "limitbehavior", mode);
+    if (mode == "mirror") return SequenceLimitBehavior::Mirror;
+    if (mode == "clamp") return SequenceLimitBehavior::Clamp;
+    return SequenceLimitBehavior::Repeat;
+}
+
+inline uint64_t ResolveSequenceIndex(uint64_t sequence, uint64_t count,
+                                     SequenceLimitBehavior behavior) {
+    if (count <= 1) return 0;
+    switch (behavior) {
+    case SequenceLimitBehavior::Clamp: return std::min(sequence, count - 1);
+    case SequenceLimitBehavior::Mirror: {
+        const uint64_t period = (count - 1) * 2;
+        const uint64_t pos    = sequence % period;
+        return pos < count ? pos : (period - pos);
+    }
+    case SequenceLimitBehavior::Repeat:
+    default: return sequence % count;
+    }
+}
+
+enum class CollisionBehavior {
+    Bounce,
+    Stop,
+    Delete,
+    Wrap,
+};
+
+inline CollisionBehavior ParseCollisionBehavior(const nlohmann::json& j) {
+    std::string behavior;
+    GET_JSON_NAME_VALUE_NOWARN(j, "behavior", behavior);
+    if (behavior == "stop") return CollisionBehavior::Stop;
+    if (behavior == "delete" || behavior == "destroy") return CollisionBehavior::Delete;
+    if (behavior == "wrap") return CollisionBehavior::Wrap;
+    return CollisionBehavior::Bounce;
+}
+
+inline void ApplySurfaceCollisionResponse(Particle& p, const Vector3d& normal, double bounce,
+                                          double friction, CollisionBehavior behavior) {
+    if (behavior == CollisionBehavior::Delete) {
+        p.lifetime = 0.0f;
+        return;
+    }
+    if (behavior == CollisionBehavior::Stop) {
+        PM::InitVelocity(p, Vector3d::Zero());
+        return;
+    }
+    Vector3d     vel     = PM::GetVelocity(p).cast<double>();
+    const double v_dot_n = vel.dot(normal);
+    if (v_dot_n < 0.0) {
+        const Vector3d v_normal  = normal * v_dot_n;
+        const Vector3d v_tangent = vel - v_normal;
+        const double   tang_keep = std::clamp(1.0 - friction, 0.0, 1.0);
+        vel                      = v_tangent * tang_keep - v_normal * std::max(0.0, bounce);
+        PM::InitVelocity(p, vel);
+    }
+}
+
 } // namespace
 
 struct SingleRandom {
@@ -292,6 +384,91 @@ ParticleInitOp WPParticleParser::genParticleInitOp(const nlohmann::json& wpj) {
                 result = AngleAxisf(r.offset, right) * result;
                 result *= speed;
                 PM::ChangeVelocity(p, result[0], result[1], result[2]);
+            };
+        } else if (name == "hsvcolorrandom") {
+            VecRandom r;
+            r.min = { 0.0f, 0.0f, 0.0f };
+            r.max = { 1.0f, 1.0f, 1.0f };
+            VecRandom::ReadFromJson(wpj, r);
+            return [=](Particle& p, const ParticleInitInfo&) {
+                const double th  = std::pow(Random::get(0.0, 1.0), static_cast<double>(r.exponent));
+                const double ts  = std::pow(Random::get(0.0, 1.0), static_cast<double>(r.exponent));
+                const double tv  = std::pow(Random::get(0.0, 1.0), static_cast<double>(r.exponent));
+                const double h   = algorism::lerp(th, r.min[0], r.max[0]);
+                const double s   = algorism::lerp(ts, r.min[1], r.max[1]);
+                const double v   = algorism::lerp(tv, r.min[2], r.max[2]);
+                const auto   rgb = HsvToRgb(h, s, v);
+                PM::InitColor(p, rgb[0], rgb[1], rgb[2]);
+            };
+        } else if (name == "colorlist") {
+            std::vector<std::array<float, 3>> colors;
+            bool                              random_pick { true };
+            GET_JSON_NAME_VALUE_NOWARN(wpj, "random", random_pick);
+            if (wpj.contains("colors") && wpj.at("colors").is_array()) {
+                for (const auto& entry : wpj.at("colors")) {
+                    std::array<float, 3> c { 255.0f, 255.0f, 255.0f };
+                    if (entry.is_object() && entry.contains("value")) {
+                        GET_JSON_NAME_VALUE_NOWARN(entry, "value", c);
+                    } else if (entry.is_string() || entry.is_array()) {
+                        nlohmann::json wrapper = { { "v", entry } };
+                        GET_JSON_NAME_VALUE_NOWARN(wrapper, "v", c);
+                    }
+                    if (c[0] > 1.0f || c[1] > 1.0f || c[2] > 1.0f) {
+                        c = { c[0] / 255.0f, c[1] / 255.0f, c[2] / 255.0f };
+                    }
+                    colors.push_back(c);
+                }
+            }
+            return [colors = std::move(colors), random_pick](Particle& p,
+                                                             const ParticleInitInfo& info) {
+                if (colors.empty()) return;
+                const usize index =
+                    random_pick
+                        ? static_cast<usize>(Random::get<usize>(0, colors.size() - 1))
+                        : static_cast<usize>(info.sequence % colors.size());
+                const auto& c = colors[index];
+                PM::InitColor(p, c[0], c[1], c[2]);
+            };
+        } else if (name == "positionoffsetrandom") {
+            VecRandom r;
+            VecRandom::ReadFromJson(wpj, r);
+            return [=](Particle& p, const ParticleInitInfo&) {
+                Vector3d offset(3);
+                for (int32_t i = 0; i < 3; ++i) {
+                    const double t =
+                        std::pow(Random::get(0.0, 1.0), static_cast<double>(r.exponent));
+                    offset[i] = algorism::lerp(t, r.min[i], r.max[i]);
+                }
+                PM::Move(p, offset);
+            };
+        } else if (name == "mapsequencebetweencontrolpoints") {
+            int32_t cp_start { 0 };
+            int32_t cp_end { 1 };
+            float   authored_count { 2.0f };
+            GET_JSON_NAME_VALUE_NOWARN(wpj, "controlpointstart", cp_start);
+            GET_JSON_NAME_VALUE_NOWARN(wpj, "controlpointend", cp_end);
+            GET_JSON_NAME_VALUE_NOWARN(wpj, "count", authored_count);
+            const uint64_t              count = std::max<uint64_t>(2, MapSequenceSlotCount(authored_count));
+            const SequenceLimitBehavior limit = ParseSequenceLimitBehavior(wpj);
+            return [=](Particle& p, const ParticleInitInfo& info) {
+                if (info.controlpoints.empty()) return;
+                const usize s_idx =
+                    static_cast<usize>((cp_start < 0 ? 0 : cp_start) %
+                                       static_cast<int32_t>(info.controlpoints.size()));
+                const usize e_idx =
+                    static_cast<usize>((cp_end < 0 ? 0 : cp_end) %
+                                       static_cast<int32_t>(info.controlpoints.size()));
+                const Vector3d start = info.controlpoints[s_idx].offset;
+                const Vector3d end   = info.controlpoints[e_idx].offset;
+                const Vector3d path  = end - start;
+                const uint64_t slot  = ResolveSequenceIndex(info.sequence, count, limit);
+                const double   t     = static_cast<double>(slot) / static_cast<double>(count - 1);
+                Vector3d       rel   = PM::GetPos(p).cast<double>() - start;
+                if (path.squaredNorm() > kParticleDirectionMinVectorLengthSquared) {
+                    const Vector3d dir = path.normalized();
+                    rel -= dir * rel.dot(dir);
+                }
+                PM::MoveTo(p, start + path * t + rel);
             };
         }
     } while (false);
@@ -688,7 +865,7 @@ WPParticleParser::genParticleOperatorOp(const nlohmann::json&                   
                     PM::Accelerate(p, result, info.time_pass);
                 }
             };
-        } else if (name == "vortex") {
+        } else if (name == "vortex" || name == "vortex_v2") {
             Vortex v = Vortex::ReadFromJson(wpj);
             return [=](const ParticleInfo& info) {
                 Vector3d offset = info.controlpoints[v.controlpoint].offset +
@@ -759,6 +936,188 @@ WPParticleParser::genParticleOperatorOp(const nlohmann::json&                   
                     // mouse-repel behavior for pointer-locked control points.
                     const Vector3d direction = diff / std::sqrt(distance_squared);
                     PM::Accelerate(p, direction * static_cast<double>(c.scale), info.time_pass);
+                }
+            };
+        } else if (name == "capvelocity") {
+            float max_speed { 100.0f };
+            float min_speed { 0.0f };
+            GET_JSON_NAME_VALUE_NOWARN(wpj, "maxspeed", max_speed);
+            GET_JSON_NAME_VALUE_NOWARN(wpj, "minspeed", min_speed);
+            const double max_s = std::max(0.0, static_cast<double>(max_speed));
+            const double min_s = std::clamp(static_cast<double>(min_speed), 0.0, max_s);
+            return [=](const ParticleInfo& info) {
+                for (auto& p : info.particles) {
+                    const Vector3d vel   = PM::GetVelocity(p).cast<double>();
+                    const double   speed = vel.norm();
+                    if (speed <= kControlPointForceMinDistance) continue;
+                    if (speed > max_s) {
+                        PM::InitVelocity(p, vel * (max_s / speed));
+                    } else if (min_s > 0.0 && speed < min_s) {
+                        PM::InitVelocity(p, vel * (min_s / speed));
+                    }
+                }
+            };
+        } else if (name == "maintaindistancetocontrolpoint") {
+            int32_t              cp { 0 };
+            float                dist_min { 0.0f };
+            float                dist_max { 0.0f };
+            float                strength { 1.0f };
+            std::array<float, 3> origin { 0.0f, 0.0f, 0.0f };
+            GET_JSON_NAME_VALUE_NOWARN(wpj, "controlpoint", cp);
+            GET_JSON_NAME_VALUE_NOWARN(wpj, "distancemin", dist_min);
+            GET_JSON_NAME_VALUE_NOWARN(wpj, "distancemax", dist_max);
+            GET_JSON_NAME_VALUE_NOWARN(wpj, "strength", strength);
+            GET_JSON_NAME_VALUE_NOWARN(wpj, "origin", origin);
+            const double min_d = std::max(0.0, static_cast<double>(dist_min));
+            const double max_d = std::max(min_d, static_cast<double>(dist_max));
+            const double blend = std::clamp(static_cast<double>(strength), 0.0, 1.0);
+            return [=](const ParticleInfo& info) {
+                if (cp < 0 || static_cast<usize>(cp) >= info.controlpoints.size() || max_d <= 0.0) {
+                    return;
+                }
+                const Vector3d center = info.controlpoints[static_cast<usize>(cp)].offset +
+                                        Vector3f { origin.data() }.cast<double>();
+                for (auto& p : info.particles) {
+                    const Vector3d pos  = PM::GetPos(p).cast<double>();
+                    const Vector3d diff = pos - center;
+                    const double   dist = diff.norm();
+                    if (dist <= kControlPointForceMinDistance) continue;
+                    double target_dist = dist;
+                    if (dist < min_d) target_dist = min_d;
+                    else if (dist > max_d) target_dist = max_d;
+                    else continue;
+                    const Vector3d target_pos = center + diff * (target_dist / dist);
+                    PM::MoveTo(p, pos + (target_pos - pos) * blend);
+                }
+            };
+        } else if (name == "reducemovementnearcontrolpoint") {
+            int32_t              cp { 0 };
+            float                distance { 100.0f };
+            float                strength { 1.0f };
+            std::array<float, 3> origin { 0.0f, 0.0f, 0.0f };
+            GET_JSON_NAME_VALUE_NOWARN(wpj, "controlpoint", cp);
+            GET_JSON_NAME_VALUE_NOWARN(wpj, "distance", distance);
+            GET_JSON_NAME_VALUE_NOWARN(wpj, "strength", strength);
+            GET_JSON_NAME_VALUE_NOWARN(wpj, "origin", origin);
+            const double radius = std::max(0.0, static_cast<double>(distance));
+            const double str    = std::max(0.0, static_cast<double>(strength));
+            return [=](const ParticleInfo& info) {
+                if (cp < 0 || static_cast<usize>(cp) >= info.controlpoints.size() ||
+                    radius <= kControlPointForceMinDistance || str <= 0.0) {
+                    return;
+                }
+                const Vector3d center = info.controlpoints[static_cast<usize>(cp)].offset +
+                                        Vector3f { origin.data() }.cast<double>();
+                for (auto& p : info.particles) {
+                    const double dist = (PM::GetPos(p).cast<double>() - center).norm();
+                    if (dist >= radius) continue;
+                    const double factor = 1.0 - (dist / radius);
+                    const double damp   = std::max(0.0, 1.0 - factor * str * info.time_pass);
+                    PM::MutiplyVelocity(p, damp);
+                }
+            };
+        } else if (name == "collisionplane") {
+            std::array<float, 3> plane_n { 0.0f, 1.0f, 0.0f };
+            float                distance { 0.0f };
+            float                bounce { 0.5f };
+            float                friction { 0.0f };
+            GET_JSON_NAME_VALUE_NOWARN(wpj, "plane", plane_n);
+            GET_JSON_NAME_VALUE_NOWARN(wpj, "distance", distance);
+            GET_JSON_NAME_VALUE_NOWARN(wpj, "bounce", bounce);
+            GET_JSON_NAME_VALUE_NOWARN(wpj, "friction", friction);
+            const Vector3d          normal   = NormalizeOr(Vector3f { plane_n.data() }.cast<double>(),
+                                                           Vector3d::UnitY());
+            const CollisionBehavior behavior = ParseCollisionBehavior(wpj);
+            return [=](const ParticleInfo& info) {
+                for (auto& p : info.particles) {
+                    const Vector3d pos = PM::GetPos(p).cast<double>();
+                    const double   d   = pos.dot(normal) - static_cast<double>(distance);
+                    if (d >= 0.0) continue;
+                    PM::MoveTo(p, pos - normal * d);
+                    ApplySurfaceCollisionResponse(p, normal, bounce, friction, behavior);
+                }
+            };
+        } else if (name == "collisionsphere") {
+            std::array<float, 3> origin { 0.0f, 0.0f, 0.0f };
+            float                radius { 100.0f };
+            float                bounce { 0.5f };
+            float                friction { 0.0f };
+            int32_t              cp { -1 };
+            GET_JSON_NAME_VALUE_NOWARN(wpj, "origin", origin);
+            GET_JSON_NAME_VALUE_NOWARN(wpj, "radius", radius);
+            GET_JSON_NAME_VALUE_NOWARN(wpj, "bounce", bounce);
+            GET_JSON_NAME_VALUE_NOWARN(wpj, "friction", friction);
+            GET_JSON_NAME_VALUE_NOWARN(wpj, "controlpoint", cp);
+            const double            r        = std::max(0.0, static_cast<double>(radius));
+            const CollisionBehavior behavior = ParseCollisionBehavior(wpj);
+            return [=](const ParticleInfo& info) {
+                if (r <= 0.0) return;
+                Vector3d center = Vector3f { origin.data() }.cast<double>();
+                if (cp >= 0 && static_cast<usize>(cp) < info.controlpoints.size()) {
+                    center += info.controlpoints[static_cast<usize>(cp)].offset;
+                }
+                for (auto& p : info.particles) {
+                    const Vector3d pos  = PM::GetPos(p).cast<double>();
+                    const Vector3d diff = pos - center;
+                    const double   dist = diff.norm();
+                    if (dist >= r) continue;
+                    const Vector3d normal = dist > kControlPointForceMinDistance
+                                                ? Vector3d(diff / dist)
+                                                : Vector3d(Vector3d::UnitY());
+                    PM::MoveTo(p, center + normal * r);
+                    ApplySurfaceCollisionResponse(p, normal, bounce, friction, behavior);
+                }
+            };
+        } else if (name == "collisionbounds") {
+            std::array<float, 3> bmin { -500.0f, -500.0f, -500.0f };
+            std::array<float, 3> bmax { 500.0f, 500.0f, 500.0f };
+            float                bounce { 0.5f };
+            GET_JSON_NAME_VALUE_NOWARN(wpj, "boundsmin", bmin);
+            GET_JSON_NAME_VALUE_NOWARN(wpj, "boundsmax", bmax);
+            GET_JSON_NAME_VALUE_NOWARN(wpj, "bounce", bounce);
+            const CollisionBehavior behavior = ParseCollisionBehavior(wpj);
+            return [=](const ParticleInfo& info) {
+                for (auto& p : info.particles) {
+                    Vector3d pos = PM::GetPos(p).cast<double>();
+                    Vector3d vel = PM::GetVelocity(p).cast<double>();
+                    bool     hit = false;
+                    for (int axis = 0; axis < 3; ++axis) {
+                        const double lo   = std::min(bmin[axis], bmax[axis]);
+                        const double hi   = std::max(bmin[axis], bmax[axis]);
+                        const double span = hi - lo;
+                        if (pos[axis] < lo) {
+                            hit = true;
+                            if (behavior == CollisionBehavior::Wrap && span > 0.0) {
+                                pos[axis] = hi - std::fmod(lo - pos[axis], span);
+                            } else {
+                                pos[axis] = lo;
+                                if (behavior == CollisionBehavior::Bounce && vel[axis] < 0.0) {
+                                    vel[axis] = -vel[axis] * std::max(0.0, static_cast<double>(bounce));
+                                }
+                            }
+                        } else if (pos[axis] > hi) {
+                            hit = true;
+                            if (behavior == CollisionBehavior::Wrap && span > 0.0) {
+                                pos[axis] = lo + std::fmod(pos[axis] - hi, span);
+                            } else {
+                                pos[axis] = hi;
+                                if (behavior == CollisionBehavior::Bounce && vel[axis] > 0.0) {
+                                    vel[axis] = -vel[axis] * std::max(0.0, static_cast<double>(bounce));
+                                }
+                            }
+                        }
+                    }
+                    if (! hit) continue;
+                    if (behavior == CollisionBehavior::Delete) {
+                        p.lifetime = 0.0f;
+                    } else {
+                        PM::MoveTo(p, pos);
+                        if (behavior == CollisionBehavior::Stop) {
+                            PM::InitVelocity(p, Vector3d::Zero());
+                        } else if (behavior == CollisionBehavior::Bounce) {
+                            PM::InitVelocity(p, vel);
+                        }
+                    }
                 }
             };
         }
