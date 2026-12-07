@@ -373,6 +373,7 @@ void ParticleSubSystem::Emitt() {
             if (bounded_data.particle_idx != -1 && bounded_data.particle_idx < particles.size()) {
                 auto& p          = particles[bounded_data.particle_idx];
                 bounded_data.pos = ResolveEventAnchorPosition(ParticleModify::GetPos(p));
+                bounded_data.event_particle = p;
                 // only update pos once when event_death
                 if (m_spawn_type == SpawnType::EVENT_DEATH) bounded_data.particle_idx = -1;
 
@@ -396,9 +397,11 @@ void ParticleSubSystem::Emitt() {
         }
 
         if (! inst->IsDeath()) {
+            const Particle* event_parent =
+                bounded_data.event_particle ? &(*bounded_data.event_particle) : nullptr;
             for (auto& emittOp : m_emiters) {
                 emittOp(inst->ParticlesVec(), m_initializers, m_controlpoints, m_maxcount,
-                        frameTime);
+                        frameTime, event_parent);
             }
         }
 
@@ -413,6 +416,8 @@ void ParticleSubSystem::Emitt() {
             .world_space          = m_world_space,
             .time                 = m_time,
             .time_pass            = simulationTime,
+            .event_parent =
+                bounded_data.event_particle ? &(*bounded_data.event_particle) : nullptr,
         };
 
         bool  has_live = false;

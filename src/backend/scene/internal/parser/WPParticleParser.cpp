@@ -294,6 +294,127 @@ inline void ApplyParticleRemap(Particle& p, const RemapSpec& spec, bool init_sta
     }
 }
 
+enum class InheritEventTarget {
+    Color,
+    Alpha,
+    Size,
+    Velocity,
+    Rotation,
+    Lifetime,
+};
+
+struct InheritEventSpec {
+    InheritEventTarget target { InheritEventTarget::Color };
+    RemapOperation     operation { RemapOperation::Replace };
+    float              scale { 1.0f };
+
+    static InheritEventSpec ReadFromJson(const nlohmann::json& j) {
+        InheritEventSpec spec;
+        std::string      op_name, channel_name;
+        GET_JSON_NAME_VALUE_NOWARN(j, "operation", op_name);
+        GET_JSON_NAME_VALUE_NOWARN(j, "channel", channel_name);
+        if (channel_name.empty()) GET_JSON_NAME_VALUE_NOWARN(j, "value", channel_name);
+        if (channel_name.empty()) GET_JSON_NAME_VALUE_NOWARN(j, "target", channel_name);
+        GET_JSON_NAME_VALUE_NOWARN(j, "scale", spec.scale);
+        if (j.contains("factor")) GET_JSON_NAME_VALUE_NOWARN(j, "factor", spec.scale);
+        if (j.contains("multiplier")) GET_JSON_NAME_VALUE_NOWARN(j, "multiplier", spec.scale);
+
+        auto parse_target = [](std::string_view s, InheritEventTarget fallback) {
+            if (s.find("color") != std::string_view::npos) return InheritEventTarget::Color;
+            if (s.find("alpha") != std::string_view::npos || s.find("opacity") != std::string_view::npos)
+                return InheritEventTarget::Alpha;
+            if (s.find("size") != std::string_view::npos || s.find("radius") != std::string_view::npos)
+                return InheritEventTarget::Size;
+            if (s.find("velocity") != std::string_view::npos || s.find("speed") != std::string_view::npos)
+                return InheritEventTarget::Velocity;
+            if (s.find("rotation") != std::string_view::npos || s.find("angle") != std::string_view::npos)
+                return InheritEventTarget::Rotation;
+            if (s.find("lifetime") != std::string_view::npos || s.find("life") != std::string_view::npos)
+                return InheritEventTarget::Lifetime;
+            return fallback;
+        };
+
+        if (! channel_name.empty()) {
+            spec.target = parse_target(channel_name, InheritEventTarget::Color);
+        } else if (! op_name.empty()) {
+            spec.target = parse_target(op_name, InheritEventTarget::Color);
+        }
+
+        if (op_name.find("multiply") != std::string::npos || op_name.find("mul") != std::string::npos) {
+            spec.operation = RemapOperation::Multiply;
+        } else if (op_name.find("add") != std::string::npos) {
+            spec.operation = RemapOperation::Add;
+        } else {
+            spec.operation = RemapOperation::Replace;
+        }
+        return spec;
+    }
+};
+
+inline void ApplyInheritFromEvent(Particle& p, const Particle& parent, const InheritEventSpec& spec,
+                                  bool init_stage) {
+    const double scale = static_cast<double>(spec.scale);
+    auto combine_scalar = [op = spec.operation](double current, double incoming) {
+        switch (op) {
+        case RemapOperation::Multiply: return current * incoming;
+        case RemapOperation::Add: return current + incoming;
+        case RemapOperation::Replace:
+        default: return incoming;
+        }
+    };
+
+    switch (spec.target) {
+    case InheritEventTarget::Color: {
+        const Vector3d src = parent.color.cast<double>() * scale;
+        Vector3d       dst = p.color.cast<double>();
+        if (spec.operation == RemapOperation::Multiply) dst = dst.cwiseProduct(src);
+        else if (spec.operation == RemapOperation::Add) dst += src;
+        else dst = src;
+        dst = dst.cwiseMax(0.0).cwiseMin(1.0);
+        if (init_stage) PM::InitColor(p, dst.x(), dst.y(), dst.z());
+        else p.color = dst.cast<float>();
+        break;
+    }
+    case InheritEventTarget::Alpha: {
+        const double v = std::clamp(combine_scalar(p.alpha, parent.alpha * scale), 0.0, 1.0);
+        if (init_stage) PM::InitAlpha(p, v);
+        else p.alpha = static_cast<float>(v);
+        break;
+    }
+    case InheritEventTarget::Size: {
+        const double v = std::max(0.0, combine_scalar(p.size, parent.size * scale));
+        if (init_stage) PM::InitSize(p, v);
+        else p.size = static_cast<float>(v);
+        break;
+    }
+    case InheritEventTarget::Velocity: {
+        const Vector3d src = parent.velocity.cast<double>() * scale;
+        Vector3d       dst = p.velocity.cast<double>();
+        if (spec.operation == RemapOperation::Multiply) dst = dst.cwiseProduct(src);
+        else if (spec.operation == RemapOperation::Add) dst += src;
+        else dst = src;
+        PM::InitVelocity(p, dst);
+        break;
+    }
+    case InheritEventTarget::Rotation: {
+        const Vector3d src = parent.rotation.cast<double>() * scale;
+        Vector3d       dst = p.rotation.cast<double>();
+        if (spec.operation == RemapOperation::Multiply) dst = dst.cwiseProduct(src);
+        else if (spec.operation == RemapOperation::Add) dst += src;
+        else dst = src;
+        p.rotation = dst.cast<float>();
+        break;
+    }
+    case InheritEventTarget::Lifetime: {
+        const double src = (init_stage ? parent.init.lifetime : parent.lifetime) * scale;
+        const double v   = std::max(0.0, combine_scalar(p.lifetime, src));
+        if (init_stage) PM::InitLifetime(p, static_cast<float>(v));
+        else p.lifetime = static_cast<float>(v);
+        break;
+    }
+    }
+}
+
 } // namespace
 
 struct SingleRandom {
@@ -635,6 +756,12 @@ ParticleInitOp WPParticleParser::genParticleInitOp(const nlohmann::json& wpj) {
                 prev_offset   = current;
                 prev_duration = info.duration;
                 has_prev      = true;
+            };
+        } else if (name == "inheritinitialvaluefromevent" || name == "inheritvaluefromevent") {
+            const InheritEventSpec spec = InheritEventSpec::ReadFromJson(wpj);
+            return [=](Particle& p, const ParticleInitInfo& info) {
+                if (info.event_parent == nullptr) return;
+                ApplyInheritFromEvent(p, *info.event_parent, spec, true);
             };
         }
     } while (false);
@@ -1286,6 +1413,77 @@ WPParticleParser::genParticleOperatorOp(const nlohmann::json&                   
                     }
                 }
             };
+        } else if (name == "collisionquad") {
+            std::array<float, 3> origin { 0.0f, 0.0f, 0.0f };
+            std::array<float, 2> size { 200.0f, 200.0f };
+            std::array<float, 3> angles { 0.0f, 0.0f, 0.0f };
+            std::array<float, 3> plane_n { 0.0f, 0.0f, 1.0f };
+            float                bounce { 0.5f };
+            float                friction { 0.0f };
+            float                thickness { 20.0f };
+            int32_t              cp { -1 };
+            GET_JSON_NAME_VALUE_NOWARN(wpj, "origin", origin);
+            if (wpj.contains("size")) {
+                if (wpj["size"].is_array() && wpj["size"].size() >= 2) {
+                    size[0] = wpj["size"][0].get<float>();
+                    size[1] = wpj["size"][1].get<float>();
+                } else {
+                    GET_JSON_NAME_VALUE_NOWARN(wpj, "size", size);
+                }
+            }
+            const bool has_plane = wpj.contains("plane");
+            GET_JSON_NAME_VALUE_NOWARN(wpj, "angles", angles);
+            GET_JSON_NAME_VALUE_NOWARN(wpj, "plane", plane_n);
+            GET_JSON_NAME_VALUE_NOWARN(wpj, "bounce", bounce);
+            GET_JSON_NAME_VALUE_NOWARN(wpj, "friction", friction);
+            GET_JSON_NAME_VALUE_NOWARN(wpj, "thickness", thickness);
+            GET_JSON_NAME_VALUE_NOWARN(wpj, "controlpoint", cp);
+
+            Vector3d tangent   = Vector3d::UnitX();
+            Vector3d bitangent = Vector3d::UnitY();
+            Vector3d normal    = Vector3d::UnitZ();
+            if (has_plane) {
+                normal             = NormalizeOr(Vector3f { plane_n.data() }.cast<double>(),
+                                                 Vector3d::UnitZ());
+                const Vector3d ref = std::abs(normal.y()) < 0.99 ? Vector3d::UnitY()
+                                                                 : Vector3d::UnitX();
+                tangent            = ref.cross(normal).normalized();
+                bitangent          = normal.cross(tangent).normalized();
+            } else {
+                const double kDegToRad = std::numbers::pi / 180.0;
+                const Eigen::Matrix3d rot =
+                    (Eigen::AngleAxisd(angles[2] * kDegToRad, Vector3d::UnitZ()) *
+                     Eigen::AngleAxisd(angles[1] * kDegToRad, Vector3d::UnitY()) *
+                     Eigen::AngleAxisd(angles[0] * kDegToRad, Vector3d::UnitX()))
+                        .toRotationMatrix();
+                tangent   = rot * Vector3d::UnitX();
+                bitangent = rot * Vector3d::UnitY();
+                normal    = rot * Vector3d::UnitZ();
+            }
+
+            const double            hx       = std::max(0.0, static_cast<double>(size[0]) * 0.5);
+            const double            hy       = std::max(0.0, static_cast<double>(size[1]) * 0.5);
+            const double            thick    = std::max(1.0, static_cast<double>(thickness));
+            const CollisionBehavior behavior = ParseCollisionBehavior(wpj);
+            return [=](const ParticleInfo& info) {
+                if (hx <= 0.0 || hy <= 0.0) return;
+                Vector3d center = Vector3f { origin.data() }.cast<double>();
+                if (cp >= 0 && static_cast<usize>(cp) < info.controlpoints.size()) {
+                    center += info.controlpoints[static_cast<usize>(cp)].offset;
+                }
+                for (auto& p : info.particles) {
+                    const Vector3d pos = PM::GetPos(p).cast<double>();
+                    const Vector3d rel = pos - center;
+                    const double   u   = rel.dot(tangent);
+                    const double   v   = rel.dot(bitangent);
+                    if (std::abs(u) > hx || std::abs(v) > hy) continue;
+                    const double d = rel.dot(normal);
+                    if (d > 0.0 || d < -thick) continue;
+                    if (PM::GetVelocity(p).cast<double>().dot(normal) > 0.0) continue;
+                    PM::MoveTo(p, pos - normal * d);
+                    ApplySurfaceCollisionResponse(p, normal, bounce, friction, behavior);
+                }
+            };
         } else if (name == "maintaindistancebetweencontrolpoints") {
             int32_t cp_start { 0 };
             int32_t cp_end { 1 };
@@ -1423,6 +1621,14 @@ WPParticleParser::genParticleOperatorOp(const nlohmann::json&                   
                     ApplyParticleRemap(p, spec, false);
                 }
             };
+        } else if (name == "inheritvaluefromevent") {
+            const InheritEventSpec spec = InheritEventSpec::ReadFromJson(wpj);
+            return [=](const ParticleInfo& info) {
+                if (info.event_parent == nullptr) return;
+                for (auto& p : info.particles) {
+                    ApplyInheritFromEvent(p, *info.event_parent, spec, false);
+                }
+            };
         }
     } while (false);
     return [](const ParticleInfo&) {
@@ -1461,6 +1667,6 @@ ParticleEmittOp WPParticleParser::genParticleEmittOp(const wpscene::Emitter& wpe
         return ParticleSphereEmitterArgs::MakeEmittOp(sphere);
     } else
         return [](std::vector<Particle>&, std::vector<ParticleInitOp>&,
-                  std::span<const ParticleControlpoint>, uint32_t, double) {
+                  std::span<const ParticleControlpoint>, uint32_t, double, const Particle*) {
         };
 }

@@ -28,6 +28,7 @@ public:
 
         bool            pre_lifetime_ok { true };
         Eigen::Vector3f pos { 0.0f, 0.0f, 0.0f };
+        std::optional<Particle> event_particle;
     };
 
     void Refresh();
