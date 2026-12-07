@@ -785,6 +785,7 @@ int main() {
             let propertyEvents = 0;
             let playbackEvents = 0;
             let statusEnabledEvents = 0;
+            let timelineEvents = 0;
 
             export function mediaStatusChanged(event) {
                 const m = new Mat3();
@@ -834,11 +835,19 @@ int main() {
                 }
             }
 
+            export function mediaTimelineChanged(event) {
+                if (Math.abs(event.position - 42.5) < 0.001 &&
+                    Math.abs(event.duration - 180.0) < 0.001) {
+                    timelineEvents++;
+                }
+            }
+
             export function update() {
                 return new Vec3(
                     thumbnailEvents,
                     propertyEvents,
-                    playbackEvents + (statusEnabledEvents === 1 ? 0 : 100));
+                    playbackEvents + (statusEnabledEvents === 1 ? 0 : 100) +
+                        (timelineEvents === 1 ? 0 : 200));
             }
         )";
         assert(host.RegisterPropertyScript(std::move(registration)));
@@ -865,6 +874,8 @@ int main() {
         media_state.previous_thumbnail_width = 1;
         media_state.previous_thumbnail_height = 1;
         media_state.previous_thumbnail_rgba = { 0, 0, 255, 255 };
+        media_state.position_seconds = 42.5;
+        media_state.duration_seconds = 180.0;
 
         host.ApplyMediaState(media_state, true);
         host.FrameBegin(0.1);

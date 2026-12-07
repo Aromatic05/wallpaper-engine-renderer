@@ -34,6 +34,8 @@ struct WPSceneScriptMediaState {
     int32_t              previous_thumbnail_width { 0 };
     int32_t              previous_thumbnail_height { 0 };
     std::vector<uint8_t> previous_thumbnail_rgba;
+    double               position_seconds { 0.0 };
+    double               duration_seconds { 0.0 };
 };
 
 constexpr std::string_view WP_SCENE_SCRIPT_MEDIA_THUMBNAIL_TEXTURE { "__scenescript_media_thumbnail" };

@@ -194,6 +194,7 @@ struct ScriptInstance {
     JSValue                   media_properties_changed_fn { JS_UNDEFINED };
     JSValue                   media_playback_changed_fn { JS_UNDEFINED };
     JSValue                   media_status_changed_fn { JS_UNDEFINED };
+    JSValue                   media_timeline_changed_fn { JS_UNDEFINED };
     JSValue                   destroy_fn { JS_UNDEFINED };
     JSValue                   resize_screen_fn { JS_UNDEFINED };
     bool                      initialized { false };
@@ -1752,6 +1753,8 @@ std::string BuildPersistentScript(std::string_view script_source) {
            "mediaPlaybackChanged : undefined,\n"
         << "    mediaStatusChanged: typeof mediaStatusChanged === 'function' ? "
            "mediaStatusChanged : undefined,\n"
+        << "    mediaTimelineChanged: typeof mediaTimelineChanged === 'function' ? "
+           "mediaTimelineChanged : undefined,\n"
         << "    destroy: typeof destroy === 'function' ? destroy : undefined,\n"
         << "    resizeScreen: typeof resizeScreen === 'function' ? resizeScreen : undefined,\n"
         << "    __debugInspect: () => JSON.stringify({\n"
@@ -3915,6 +3918,7 @@ void FreeScriptInstance(JSContext* context, ScriptInstance& instance) {
     FreeJSValue(context, instance.media_properties_changed_fn);
     FreeJSValue(context, instance.media_playback_changed_fn);
     FreeJSValue(context, instance.media_status_changed_fn);
+    FreeJSValue(context, instance.media_timeline_changed_fn);
     FreeJSValue(context, instance.destroy_fn);
     FreeJSValue(context, instance.resize_screen_fn);
 }
@@ -5300,6 +5304,13 @@ JSValue MakeMediaStatusEvent(JSContext* context, const WPSceneScriptMediaState& 
     JSValue event = JS_NewObject(context);
     JS_SetPropertyStr(
         context, event, "enabled", JS_NewBool(context, IsMediaStatusEnabled(media_state)));
+    return event;
+}
+
+JSValue MakeMediaTimelineEvent(JSContext* context, const WPSceneScriptMediaState& media_state) {
+    JSValue event = JS_NewObject(context);
+    JS_SetPropertyStr(context, event, "position", JS_NewFloat64(context, media_state.position_seconds));
+    JS_SetPropertyStr(context, event, "duration", JS_NewFloat64(context, media_state.duration_seconds));
     return event;
 }
 
@@ -8840,6 +8851,7 @@ bool InitializeScriptInstance(WPSceneScriptHost::Opaque* opaque, ScriptInstance&
     FreeJSValue(context, instance.media_properties_changed_fn);
     FreeJSValue(context, instance.media_playback_changed_fn);
     FreeJSValue(context, instance.media_status_changed_fn);
+    FreeJSValue(context, instance.media_timeline_changed_fn);
     FreeJSValue(context, instance.destroy_fn);
     FreeJSValue(context, instance.resize_screen_fn);
 
@@ -8864,6 +8876,8 @@ bool InitializeScriptInstance(WPSceneScriptHost::Opaque* opaque, ScriptInstance&
         JS_GetPropertyStr(context, exports, "mediaPlaybackChanged");
     instance.media_status_changed_fn =
         JS_GetPropertyStr(context, exports, "mediaStatusChanged");
+    instance.media_timeline_changed_fn =
+        JS_GetPropertyStr(context, exports, "mediaTimelineChanged");
     instance.destroy_fn       = JS_GetPropertyStr(context, exports, "destroy");
     instance.resize_screen_fn = JS_GetPropertyStr(context, exports, "resizeScreen");
     instance.initialized      = false;
@@ -9285,6 +9299,7 @@ WPSceneScriptHost::~WPSceneScriptHost() {
             FreeJSValue(m_impl->runtime.context, instance->media_properties_changed_fn);
             FreeJSValue(m_impl->runtime.context, instance->media_playback_changed_fn);
             FreeJSValue(m_impl->runtime.context, instance->media_status_changed_fn);
+            FreeJSValue(m_impl->runtime.context, instance->media_timeline_changed_fn);
             FreeJSValue(m_impl->runtime.context, instance->destroy_fn);
             FreeJSValue(m_impl->runtime.context, instance->resize_screen_fn);
         }
@@ -9808,15 +9823,21 @@ void WPSceneScriptHost::ApplyMediaState(const WPSceneScriptMediaState& media_sta
     const bool status_changed =
         initial_dispatch ||
         IsMediaStatusEnabled(m_impl->dispatched_media_state) != IsMediaStatusEnabled(media_state);
+    const bool timeline_changed =
+        initial_dispatch ||
+        m_impl->dispatched_media_state.position_seconds != media_state.position_seconds ||
+        m_impl->dispatched_media_state.duration_seconds != media_state.duration_seconds;
 
     JSValue thumbnail_event  = JS_UNDEFINED;
     JSValue properties_event = JS_UNDEFINED;
     JSValue playback_event   = JS_UNDEFINED;
     JSValue status_event     = JS_UNDEFINED;
+    JSValue timeline_event   = JS_UNDEFINED;
     if (thumbnail_changed) thumbnail_event = MakeMediaThumbnailEvent(context, media_state);
     if (properties_changed) properties_event = MakeMediaPropertiesEvent(context, media_state);
     if (playback_changed) playback_event = MakeMediaPlaybackEvent(context, media_state);
     if (status_changed) status_event = MakeMediaStatusEvent(context, media_state);
+    if (timeline_changed) timeline_event = MakeMediaTimelineEvent(context, media_state);
 
     for (const auto& instance_ptr : m_impl->instances) {
         auto& instance = *instance_ptr;
@@ -9845,12 +9866,19 @@ void WPSceneScriptHost::ApplyMediaState(const WPSceneScriptMediaState& media_sta
                 context, instance.media_playback_changed_fn, arg, "mediaPlaybackChanged");
             JS_FreeValue(context, arg);
         }
+        if (timeline_changed && ! JS_IsUndefined(instance.media_timeline_changed_fn)) {
+            JSValue arg = JS_DupValue(context, timeline_event);
+            CallScriptEvent(
+                context, instance.media_timeline_changed_fn, arg, "mediaTimelineChanged");
+            JS_FreeValue(context, arg);
+        }
     }
 
     if (! JS_IsUndefined(thumbnail_event)) JS_FreeValue(context, thumbnail_event);
     if (! JS_IsUndefined(properties_event)) JS_FreeValue(context, properties_event);
     if (! JS_IsUndefined(playback_event)) JS_FreeValue(context, playback_event);
     if (! JS_IsUndefined(status_event)) JS_FreeValue(context, status_event);
+    if (! JS_IsUndefined(timeline_event)) JS_FreeValue(context, timeline_event);
     m_impl->dispatched_media_state = media_state;
 }
 
