@@ -76,6 +76,7 @@ bool acquireCefRuntime(CefRefPtr<AppHandler> app, const WebBrowserHost::InitOpti
     app->SetMuteAudio(! opts.enable_audio);
     app->SetRuntimeProfile(opts.runtime_profile);
     app->SetPreferredWindowSystem(opts.preferred_window_system);
+    app->SetUserDataDir(opts.cache_dir);
     app->SetExtraCommandLineSwitches(opts.extra_command_line_switches);
 
 #if defined(__linux__) && CEF_VERSION_MAJOR >= 156

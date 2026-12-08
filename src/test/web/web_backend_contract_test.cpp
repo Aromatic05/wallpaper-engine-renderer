@@ -19,7 +19,7 @@
 
 namespace
 {
-constexpr int kMissingAcceleratedFrameWarningUpdates = 60;
+constexpr int kMissingAcceleratedFrameWarningUpdates = 300;
 
 constexpr const char* kProjectJson = R"({
   "type": "web",

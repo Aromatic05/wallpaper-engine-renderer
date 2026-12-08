@@ -25,6 +25,11 @@ void AppHandler::OnBeforeCommandLineProcessing(const CefString&          process
     if (! process_type.empty()) return;
 
     // WE web wallpapers are loose directory trees loaded as file:// URLs.
+    // Chromium ignores --disable-web-security unless a non-default
+    // --user-data-dir is also passed on the command line.
+    if (! m_user_data_dir.empty() && ! cmd->HasSwitch("user-data-dir")) {
+        cmd->AppendSwitchWithValue("user-data-dir", m_user_data_dir.string());
+    }
     cmd->AppendSwitch("allow-file-access-from-files");
     cmd->AppendSwitch("disable-web-security");
     cmd->AppendSwitch("allow-chrome-scheme-url");
@@ -45,10 +50,10 @@ void AppHandler::OnBeforeCommandLineProcessing(const CefString&          process
     std::string dis_features;
     if (cmd->HasSwitch("disable-features")) {
         dis_features = cmd->GetSwitchValue("disable-features").ToString();
-        if (! dis_features.empty()) dis_features += ",";
-        dis_features +=
-            "Crashpad,AutofillServerCommunication,HardwareMediaKeyHandling,WebBluetooth,WebUSB";
     }
+    if (! dis_features.empty()) dis_features += ",";
+    dis_features +=
+        "Crashpad,AutofillServerCommunication,HardwareMediaKeyHandling,WebBluetooth,WebUSB";
 
     // EGL-on-ANGLE by default; we deliberately do NOT enable Vulkan from
     // the CEF side — the page's frames come through OnAcceleratedPaint

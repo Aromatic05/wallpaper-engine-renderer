@@ -6,6 +6,7 @@
 
 #include "wallpaper/web/WebEngineServices.hpp"
 
+#include <filesystem>
 #include <string>
 #include <vector>
 
@@ -27,6 +28,7 @@ public:
     void SetMuteAudio(bool m) { m_mute_audio = m; }
     void SetRuntimeProfile(WebCefRuntimeProfile profile) { m_runtime_profile = profile; }
     void SetPreferredWindowSystem(WebCefWindowSystem system) { m_window_system = system; }
+    void SetUserDataDir(std::filesystem::path dir) { m_user_data_dir = std::move(dir); }
     void SetExtraCommandLineSwitches(std::vector<std::string> switches) {
         m_extra_switches = std::move(switches);
     }
@@ -51,6 +53,7 @@ private:
     bool m_mute_audio { false };
     WebCefRuntimeProfile m_runtime_profile { WebCefRuntimeProfile::Default };
     WebCefWindowSystem   m_window_system { WebCefWindowSystem::Auto };
+    std::filesystem::path    m_user_data_dir;
     std::vector<std::string> m_extra_switches;
 
     IMPLEMENT_REFCOUNTING(AppHandler);

@@ -55,7 +55,7 @@ public:
     void testSetBrowserHost(std::shared_ptr<WebBrowserHost> host);
 
 private:
-    static constexpr int kMissingAcceleratedFrameWarningUpdates = 60;
+    static constexpr int kMissingAcceleratedFrameWarningUpdates = 300;
 
     struct SharedState {
         std::atomic<BackendReadyState> readyState { BackendReadyState::Idle };
