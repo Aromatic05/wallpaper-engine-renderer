@@ -185,5 +185,40 @@ int main() {
                 "create layer event should preserve config name");
     }
 
+    {
+        WPScriptEvaluationContext context;
+        context.property_name = "color";
+        const auto initial = WPScriptValue::VectorString({ 0.25, 0.5, 0.75 });
+        const auto undef_res = runtime.evaluate(
+            "export function update() { return shared.unsetColor; }",
+            initial,
+            context);
+        Require(undef_res.has_value() && undef_res->numeric_values == initial.numeric_values,
+                "returning undefined from update() should preserve the current property value");
+
+        const auto null_res = runtime.evaluate(
+            "export function update() { return null; }",
+            initial,
+            context);
+        Require(null_res.has_value() && null_res->numeric_values == initial.numeric_values,
+                "returning null from update() should preserve the current property value");
+
+        const auto nan_vec_initial = WPScriptValue::VectorString({ 0.0, 0.3 });
+        const auto nan_vec_res = runtime.evaluate(
+            "export function update() { const a = 0.35 * shared.unsetAlpha; return [a, a]; }",
+            nan_vec_initial,
+            context);
+        Require(nan_vec_res.has_value() &&
+                    nan_vec_res->numeric_values == nan_vec_initial.numeric_values,
+                "returning an array with NaN components should preserve the current property value");
+
+        const auto nan_num_res = runtime.evaluate(
+            "export function update() { return 0.35 * shared.unsetAlpha; }",
+            WPScriptValue::Number(0.5),
+            context);
+        Require(nan_num_res.has_value() && NearlyEqual(nan_num_res->numeric_values[0], 0.5),
+                "returning NaN for a numeric property should preserve the current property value");
+    }
+
     return 0;
 }

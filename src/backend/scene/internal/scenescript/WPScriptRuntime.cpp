@@ -256,6 +256,44 @@ bool ReadJSNumericVector(JSContext* context,
     return true;
 }
 
+bool IsNonFiniteJSResult(JSContext* context, JSValueConst value, const WPScriptValue& hint) {
+    if (hint.shape != WPScriptValueShape::Number &&
+        hint.shape != WPScriptValueShape::NumberArray &&
+        hint.shape != WPScriptValueShape::VectorString) {
+        return false;
+    }
+    if (JS_IsNumber(value)) {
+        double number = 0.0;
+        return JS_ToFloat64(context, &number, value) == 0 && ! std::isfinite(number);
+    }
+    if (JS_IsObject(value) && ! JS_IsArray(value)) {
+        static constexpr const char* names[] = { "x", "y", "z", "w" };
+        const size_t count = std::min<size_t>(hint.numeric_values.size(), 4);
+        for (size_t i = 0; i < count; i++) {
+            JSValue prop = JS_GetPropertyStr(context, value, names[i]);
+            double  comp = 0.0;
+            const bool non_finite = ! JS_IsException(prop) && JS_IsNumber(prop) &&
+                JS_ToFloat64(context, &comp, prop) == 0 && ! std::isfinite(comp);
+            JS_FreeValue(context, prop);
+            if (non_finite) return true;
+        }
+    } else if (JS_IsArray(value)) {
+        uint32_t length = 0;
+        if (ReadJSArrayLength(context, value, &length)) {
+            const uint32_t count = std::min<uint32_t>(length, static_cast<uint32_t>(hint.numeric_values.size()));
+            for (uint32_t i = 0; i < count; i++) {
+                JSValue item = JS_GetPropertyUint32(context, value, i);
+                double  comp = 0.0;
+                const bool non_finite = ! JS_IsException(item) && JS_IsNumber(item) &&
+                    JS_ToFloat64(context, &comp, item) == 0 && ! std::isfinite(comp);
+                JS_FreeValue(context, item);
+                if (non_finite) return true;
+            }
+        }
+    }
+    return false;
+}
+
 std::optional<WPScriptValue> ScriptValueFromJS(JSContext* context,
                                                JSValueConst value,
                                                const WPScriptValue& hint) {
@@ -1194,12 +1232,23 @@ std::optional<WPScriptValue> WPScriptRuntime::evaluate(std::string_view script_s
         return std::nullopt;
     }
 
+    if (JS_IsUndefined(result) || JS_IsNull(result)) {
+        JS_FreeValue(js_context, result);
+        return current_value;
+    }
+
     auto converted = ScriptValueFromJS(js_context, result, current_value);
-    JS_FreeValue(js_context, result);
     if (!converted.has_value()) {
-        LOG_ERROR("failed to convert QuickJS result back to native script value");
+        if (IsNonFiniteJSResult(js_context, result, current_value)) {
+            JS_FreeValue(js_context, result);
+            return current_value;
+        }
+        JS_FreeValue(js_context, result);
+        LOG_ERROR("failed to convert QuickJS result back to native script value (property='%s')",
+                  context.property_name.c_str());
         return std::nullopt;
     }
+    JS_FreeValue(js_context, result);
 
     return converted;
 }
