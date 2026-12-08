@@ -178,7 +178,9 @@ VkSamplerCreateInfo GenSamplerInfo(TextureKey key) {
 }
 
 VkResult TransImgLayout(const vvk::Queue& queue, vvk::CommandBuffer& cmd,
-                        const ImageParameters& image, VkImageLayout layout) {
+                        const ImageParameters& image, VkImageLayout layout,
+                        uint32_t src_queue_family = VK_QUEUE_FAMILY_IGNORED,
+                        uint32_t dst_queue_family = VK_QUEUE_FAMILY_IGNORED) {
     VkResult result;
     do {
         result = cmd.Begin(VkCommandBufferBeginInfo {
@@ -196,19 +198,26 @@ VkResult TransImgLayout(const vvk::Queue& queue, vvk::CommandBuffer& cmd,
             .layerCount     = VK_REMAINING_ARRAY_LAYERS,
         };
         {
+            const bool queue_release =
+                src_queue_family != VK_QUEUE_FAMILY_IGNORED &&
+                dst_queue_family != VK_QUEUE_FAMILY_IGNORED &&
+                src_queue_family != dst_queue_family;
             VkImageMemoryBarrier out_bar {
-                .sType            = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
-                .pNext            = nullptr,
-                .srcAccessMask    = VK_ACCESS_MEMORY_WRITE_BIT,
-                .dstAccessMask    = VK_ACCESS_MEMORY_READ_BIT,
-                .oldLayout        = VK_IMAGE_LAYOUT_UNDEFINED,
-                .newLayout        = layout,
-                .image            = image.handle,
-                .subresourceRange = subresourceRange,
+                .sType               = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
+                .pNext               = nullptr,
+                .srcAccessMask       = 0,
+                .dstAccessMask       = queue_release ? 0u : static_cast<VkAccessFlags>(VK_ACCESS_MEMORY_READ_BIT),
+                .oldLayout           = VK_IMAGE_LAYOUT_UNDEFINED,
+                .newLayout           = layout,
+                .srcQueueFamilyIndex = src_queue_family,
+                .dstQueueFamilyIndex = dst_queue_family,
+                .image               = image.handle,
+                .subresourceRange    = subresourceRange,
             };
-            cmd.PipelineBarrier(VK_PIPELINE_STAGE_TRANSFER_BIT,
-                                VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
-                                VK_DEPENDENCY_BY_REGION_BIT,
+            cmd.PipelineBarrier(VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+                                queue_release ? VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT
+                                              : VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+                                0,
                                 out_bar);
         }
         result = cmd.End();
@@ -851,7 +860,17 @@ TextureCache::CreateExTex(uint32_t width, uint32_t height, VkFormat format, VkIm
         const auto& eximg = opt.value();
 
         if (! m_tex_cmd) allocateCmd();
-        TransImgLayout(m_device.graphics_queue().handle, m_tex_cmd, eximg, VK_IMAGE_LAYOUT_GENERAL);
+        const uint32_t external_queue =
+            (export_mode == ExternalFrameExportMode::DMA_BUF &&
+             m_device.supportExt(VK_EXT_QUEUE_FAMILY_FOREIGN_EXTENSION_NAME))
+                ? VK_QUEUE_FAMILY_FOREIGN_EXT
+                : VK_QUEUE_FAMILY_EXTERNAL;
+        TransImgLayout(m_device.graphics_queue().handle,
+                       m_tex_cmd,
+                       eximg,
+                       VK_IMAGE_LAYOUT_GENERAL,
+                       m_device.graphics_queue().family_index,
+                       external_queue);
         VVK_CHECK(m_device.handle().WaitIdle());
     }
     return opt;

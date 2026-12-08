@@ -57,6 +57,7 @@ constexpr std::array base_device_exts {
     Extension { false, VK_EXT_MEMORY_BUDGET_EXTENSION_NAME },
     Extension { false, VK_EXT_EXTERNAL_MEMORY_DMA_BUF_EXTENSION_NAME },
     Extension { false, VK_EXT_IMAGE_DRM_FORMAT_MODIFIER_EXTENSION_NAME },
+    Extension { false, VK_EXT_QUEUE_FAMILY_FOREIGN_EXTENSION_NAME },
     Extension { true, VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME },
     Extension { true, VK_KHR_EXTERNAL_MEMORY_EXTENSION_NAME },
     Extension { true, VK_KHR_EXTERNAL_SEMAPHORE_EXTENSION_NAME },
@@ -590,9 +591,14 @@ bool VulkanRender::Impl::reconfigureOutput(RenderInitInfo next_info) {
     m_render_init_info = std::move(next_info);
     m_device->set_out_extent(next_extent);
     if (m_finpass) {
+        const uint32_t external_queue =
+            (m_render_init_info.export_mode == ExternalFrameExportMode::DMA_BUF &&
+             m_device->supportExt(VK_EXT_QUEUE_FAMILY_FOREIGN_EXTENSION_NAME))
+                ? VK_QUEUE_FAMILY_FOREIGN_EXT
+                : VK_QUEUE_FAMILY_EXTERNAL;
         m_finpass->setPresentFormat(m_ex_swapchain->format());
         m_finpass->setPresentLayout(VK_IMAGE_LAYOUT_GENERAL);
-        m_finpass->setPresentQueueIndex(VK_QUEUE_FAMILY_EXTERNAL);
+        m_finpass->setPresentQueueIndex(external_queue);
     }
     return true;
 }
@@ -635,9 +641,14 @@ bool VulkanRender::Impl::initRes() {
         m_finpass->setPresentQueueIndex(m_device->present_queue().family_index);
         m_finpass->setPresentLayout(VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
     } else {
+        const uint32_t external_queue =
+            (m_render_init_info.export_mode == ExternalFrameExportMode::DMA_BUF &&
+             m_device->supportExt(VK_EXT_QUEUE_FAMILY_FOREIGN_EXTENSION_NAME))
+                ? VK_QUEUE_FAMILY_FOREIGN_EXT
+                : VK_QUEUE_FAMILY_EXTERNAL;
         m_finpass->setPresentFormat(m_ex_swapchain->format());
         m_finpass->setPresentLayout(VK_IMAGE_LAYOUT_GENERAL);
-        m_finpass->setPresentQueueIndex(VK_QUEUE_FAMILY_EXTERNAL);
+        m_finpass->setPresentQueueIndex(external_queue);
     }
     /*
     m_testpass = std::make_unique<FinPass>(FinPass::Desc{});

@@ -347,10 +347,9 @@ void FinPass::execute(const Device& device, RenderingResources& rr) {
     VkImageSubresourceRange base_srang {
         .aspectMask     = VK_IMAGE_ASPECT_COLOR_BIT,
         .baseMipLevel   = 0,
-        .levelCount     = VK_REMAINING_ARRAY_LAYERS,
+        .levelCount     = VK_REMAINING_MIP_LEVELS,
         .baseArrayLayer = 0,
-        .layerCount     = VK_REMAINING_MIP_LEVELS,
-
+        .layerCount     = VK_REMAINING_ARRAY_LAYERS,
     };
     {
         const auto plan = BuildFinalOutputAttachmentPlan(m_sample_count);
@@ -388,12 +387,12 @@ void FinPass::execute(const Device& device, RenderingResources& rr) {
         cmd.PushDescriptorSetKHR(VK_PIPELINE_BIND_POINT_GRAPHICS, *m_desc.pipeline.layout, 0, wset);
     }
 
-    // do queue family transfer operation
+    // Acquire ownership from the external/foreign consumer before rendering.
     if (m_desc.present_queue_index != device.graphics_queue().family_index) {
         VkImageMemoryBarrier imb {
             .sType               = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
             .pNext               = nullptr,
-            .srcAccessMask       = VK_ACCESS_MEMORY_READ_BIT,
+            .srcAccessMask       = 0,
             .dstAccessMask       = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
             .oldLayout           = m_desc.present_layout,
             .newLayout           = m_desc.present_layout,
@@ -405,7 +404,7 @@ void FinPass::execute(const Device& device, RenderingResources& rr) {
 
         cmd.PipelineBarrier(VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
                             VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
-                            VK_DEPENDENCY_BY_REGION_BIT,
+                            0,
                             imb);
     }
     VkRenderPassBeginInfo pass_begin_info {
@@ -441,13 +440,13 @@ void FinPass::execute(const Device& device, RenderingResources& rr) {
     cmd.Draw(4, 1, 0, 0);
     cmd.EndRenderPass();
 
-    // do queue family transfer operation
+    // Release ownership to the external/foreign consumer (triggers CCS/aux resolve on Intel ANV).
     if (m_desc.present_queue_index != device.graphics_queue().family_index) {
         VkImageMemoryBarrier imb {
             .sType               = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
             .pNext               = nullptr,
             .srcAccessMask       = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
-            .dstAccessMask       = VK_ACCESS_MEMORY_READ_BIT,
+            .dstAccessMask       = 0,
             .oldLayout           = m_desc.present_layout,
             .newLayout           = m_desc.present_layout,
             .srcQueueFamilyIndex = device.graphics_queue().family_index,
@@ -457,8 +456,8 @@ void FinPass::execute(const Device& device, RenderingResources& rr) {
         };
 
         cmd.PipelineBarrier(VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
-                            VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
-                            VK_DEPENDENCY_BY_REGION_BIT,
+                            VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,
+                            0,
                             imb);
     }
 }
