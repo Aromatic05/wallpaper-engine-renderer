@@ -778,6 +778,36 @@ target_compile_options(effect-compatibility-test PRIVATE ${warn_opts} -UNDEBUG)
 add_test(NAME effect-compatibility-test COMMAND effect-compatibility-test)
 
 add_executable(
+  compose-framebuffer-uniform-test
+  scene/composition/compose_framebuffer_uniform_test.cpp)
+
+target_link_libraries(
+  compose-framebuffer-uniform-test PRIVATE
+  ${PROJECT_NAME}
+  wpVulkanRender
+  wpRGraph)
+target_include_directories(
+  compose-framebuffer-uniform-test PRIVATE
+  ..
+  ../../include
+  ../backend/scene/internal
+  ../backend/scene/internal/animation
+  ../backend/scene/internal/scene/include
+  ../backend/scene/internal/scenescript
+  ../backend/scene/internal/settings
+  ../backend/scene/internal/text
+  ../common
+  ../common/scene
+  ../common/fs/include
+  ../common/utils/include
+  ../render/rendergraph/include
+  ../render/vulkan/include
+  ../../third_party/nlohmann/include)
+target_compile_options(compose-framebuffer-uniform-test PRIVATE ${warn_opts} -UNDEBUG)
+
+add_test(NAME compose-framebuffer-uniform-test COMMAND compose-framebuffer-uniform-test)
+
+add_executable(
   media-thumbnail-fallback-test
   scene/media/media_thumbnail_fallback_test.cpp)
 

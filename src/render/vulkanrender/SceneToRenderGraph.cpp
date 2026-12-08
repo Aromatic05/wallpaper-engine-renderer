@@ -326,9 +326,7 @@ static std::string_view OwnerNodeSourceFallbackReasonName(
     return "unknown";
 }
 
-static bool OwnerNodeSourceFallbackSamplesFramebuffer(
-    SceneNode* node, OwnerNodeSourceFallbackReason reason) {
-    if (reason != OwnerNodeSourceFallbackReason::EmptyProxyDependencySource) return false;
+static bool OwnerNodeMaterialSamplesFramebuffer(SceneNode* node) {
     if (node == nullptr || node->Mesh() == nullptr || node->Mesh()->Material() == nullptr) {
         return false;
     }
@@ -338,12 +336,19 @@ static bool OwnerNodeSourceFallbackSamplesFramebuffer(
         textures.end();
 }
 
+static bool OwnerNodeSourceFallbackSamplesFramebuffer(
+    SceneNode* node, OwnerNodeSourceFallbackReason reason) {
+    if (reason != OwnerNodeSourceFallbackReason::EmptyProxyDependencySource) return false;
+    return OwnerNodeMaterialSamplesFramebuffer(node);
+}
+
 struct EffectSourceRoutingDecision {
     OwnerNodeSourceFallbackReason owner_node_fallback_reason {
         OwnerNodeSourceFallbackReason::None
     };
     bool        owner_node_source_fallback { false };
     bool        owner_node_source_fallback_samples_framebuffer { false };
+    bool        owner_node_compose_samples_framebuffer { false };
     bool        owner_node_contributes_to_effect_source { false };
     bool        proxy_children_contribute_to_effect_source { false };
     std::string active_compose_source_camera;
@@ -369,6 +374,11 @@ static EffectSourceRoutingDecision ResolveEffectSourceRouting(SceneNode* node,
         decision.owner_node_fallback_reason != OwnerNodeSourceFallbackReason::None;
     decision.owner_node_source_fallback_samples_framebuffer =
         OwnerNodeSourceFallbackSamplesFramebuffer(node, decision.owner_node_fallback_reason);
+    decision.owner_node_compose_samples_framebuffer =
+        imgeff != nullptr &&
+        imgeff->SourceContributionPolicy() ==
+            SceneImageEffectLayer::SourcePolicy::OwnerNodeAndProxyChildren &&
+        OwnerNodeMaterialSamplesFramebuffer(node);
     decision.owner_node_contributes_to_effect_source =
         EffectSourceUsesOwnerNode(imgeff) || decision.owner_node_source_fallback;
     decision.proxy_children_contribute_to_effect_source = EffectSourceUsesProxyChildren(imgeff);
@@ -426,7 +436,8 @@ static NodePassOptions BuildOwnerSourcePassOptions(
         .use_active_camera_for_parallax = source_route.use_compose_camera_override,
         .premultiplied_source_blend = route.premultiplied_source_blend,
         .use_active_camera_for_uniforms =
-            source_route.owner_node_source_fallback_samples_framebuffer,
+            source_route.owner_node_source_fallback_samples_framebuffer ||
+            source_route.owner_node_compose_samples_framebuffer,
     };
 }
 
