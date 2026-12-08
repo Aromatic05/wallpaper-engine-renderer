@@ -3676,7 +3676,7 @@ void main() {
 
     color *= contribution;
     color *= g_BloomStrength * g_BloomTint;
-    gl_FragColor = vec4(max(vec3(0.0), color), 1.0);
+    gl_FragColor = vec4(max(CAST3(0), color), 1.0);
 }
 )";
     constexpr std::string_view downsample_fragment_source         = R"(
