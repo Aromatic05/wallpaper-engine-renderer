@@ -83,7 +83,20 @@ std::optional<UserProperty> ParseProjectUserProperty(const nlohmann::json& prop)
         return user_prop;
     }
     if (value.is_string()) {
-        user_prop.value = value.get<std::string>();
+        const auto text = value.get<std::string>();
+        if (prop.value("type", "") == "color") {
+            std::istringstream iss(text);
+            std::vector<float> components;
+            float              channel = 0.0f;
+            while (iss >> channel) {
+                components.push_back(channel);
+            }
+            if (iss.eof() && (components.size() == 3 || components.size() == 4)) {
+                user_prop.value = ShaderValue(components);
+                return user_prop;
+            }
+        }
+        user_prop.value = text;
         return user_prop;
     }
 
