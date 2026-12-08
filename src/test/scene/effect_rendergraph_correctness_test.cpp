@@ -408,6 +408,16 @@ int main() {
         assert(blend.dstColorBlendFactor == VK_BLEND_FACTOR_ONE);
         assert(blend.srcAlphaBlendFactor == VK_BLEND_FACTOR_SRC_ALPHA);
         assert(blend.dstAlphaBlendFactor == VK_BLEND_FACTOR_ONE);
+
+        VkAttachmentLoadOp load_op = VK_ATTACHMENT_LOAD_OP_CLEAR;
+        vk::SetAttachmentLoadOp(BlendMode::Normal, true, load_op);
+        assert(load_op == VK_ATTACHMENT_LOAD_OP_DONT_CARE);
+        vk::SetAttachmentLoadOp(BlendMode::Disable, true, load_op);
+        assert(load_op == VK_ATTACHMENT_LOAD_OP_DONT_CARE);
+        vk::SetAttachmentLoadOp(BlendMode::Normal, false, load_op);
+        assert(load_op == VK_ATTACHMENT_LOAD_OP_LOAD);
+        vk::SetAttachmentLoadOp(BlendMode::Disable, false, load_op);
+        assert(load_op == VK_ATTACHMENT_LOAD_OP_LOAD);
     }
 
     {

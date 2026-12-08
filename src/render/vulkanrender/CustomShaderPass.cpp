@@ -600,7 +600,7 @@ CustomShaderRenderState BuildCustomShaderRenderState(
     PreservePublisherAlpha(desc.force_alpha_write, writes_alpha, state.color_blend);
     desc.blending = state.color_blend.blendEnable;
 
-    SetAttachmentLoadOp(blend_mode, state.color_load_op);
+    SetAttachmentLoadOp(blend_mode, writes_alpha, state.color_load_op);
     ApplyModelPassDesc(material, desc, state.color_load_op);
     ApplyExplicitClearPolicy(desc, material, state.color_load_op);
     LogForcedAlphaPolicy(desc, material, camera_name, writes_alpha, color_mask);
