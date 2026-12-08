@@ -30,7 +30,7 @@ static constexpr std::string_view SHADER_PLACEHOLD { "__SHADER_PLACEHOLD__" };
 #define SHADER_SRC_DIR "prepared-shaders02"
 #define SHADER_SRC_SUFFIX "wpsrc"
 
-static constexpr int              kPreparedShaderSourceVersion { 5 };
+static constexpr int              kPreparedShaderSourceVersion { 6 };
 static constexpr std::string_view kPreparedShaderPipelineKey {
     "prepared-shader-v20-directive-terminator-sanitize\n"
 };
@@ -2095,6 +2095,7 @@ inline std::string SanitizeBrokenPreprocessorDirectives(const std::string& src,
     std::vector<IfFrame> if_stack;
     std::string::size_type              pos { 0 };
     usize                               removed_endifs { 0 };
+    int                                 brace_depth { 0 };
 
     while (pos < src.size()) {
         auto line_end = src.find('\n', pos);
@@ -2111,12 +2112,22 @@ inline std::string SanitizeBrokenPreprocessorDirectives(const std::string& src,
             if (directive.rfind("#if ", 0) == 0 || directive == "#if") {
                 if (const auto condition = runtime_if_condition(directive, "#if");
                     condition.has_value()) {
-                    out.append(line_prefix);
-                    out.append("if (");
-                    out.append(*condition);
-                    out.append(") {");
-                    handled = true;
-                    if_stack.push_back(IfFrame { .pos = pos, .runtime_condition = true });
+                    if (brace_depth > 0) {
+                        out.append(line_prefix);
+                        out.append("if (");
+                        out.append(*condition);
+                        out.append(") {");
+                        handled = true;
+                        if_stack.push_back(IfFrame { .pos = pos, .runtime_condition = true });
+                    } else {
+                        // At file scope (outside any function), lowering to a runtime `if (...)`
+                        // produces invalid HLSL. Match FXC's preprocessor behavior where unknown
+                        // identifiers evaluate to 0 so `#else` macro definitions remain intact.
+                        out.append(line_prefix);
+                        out.append("#if 0");
+                        handled = true;
+                        if_stack.push_back(IfFrame { .pos = pos, .runtime_condition = false });
+                    }
                 } else {
                     if_stack.push_back(IfFrame { .pos = pos, .runtime_condition = false });
                 }
@@ -2163,6 +2174,17 @@ inline std::string SanitizeBrokenPreprocessorDirectives(const std::string& src,
                 out.append(repair_runtime_condition_line(line));
             } else {
                 out.append(line);
+            }
+            if (!(first_non_ws != std::string::npos && line[first_non_ws] == '#')) {
+                const auto comment_pos = line.find("//");
+                const auto scan_end    = comment_pos == std::string::npos ? line.size() : comment_pos;
+                for (size_t i = 0; i < scan_end; i++) {
+                    if (line[i] == '{') {
+                        brace_depth++;
+                    } else if (line[i] == '}' && brace_depth > 0) {
+                        brace_depth--;
+                    }
+                }
             }
         }
         if (line_end == std::string::npos) break;
