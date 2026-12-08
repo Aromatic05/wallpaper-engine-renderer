@@ -15,10 +15,11 @@ Matrix4d inline LookAt(Vector3d eye, Vector3d center, Vector3d up) noexcept {
     Vector3d yAxis = zAxis.cross(xAxis).normalized();
 
     Affine3d trans = Affine3d::Identity();
-    // base change
-    trans.linear().col(0) = xAxis;
-    trans.linear().col(1) = yAxis;
-    trans.linear().col(2) = zAxis;
+    // World-to-view basis change uses the transpose of the camera frame (rows = camera axes)
+    // so that (center - eye) maps onto the camera's -Z forward axis.
+    trans.linear().row(0) = xAxis.transpose();
+    trans.linear().row(1) = yAxis.transpose();
+    trans.linear().row(2) = zAxis.transpose();
 
     // translate
     trans *= Translation3d(-eye);

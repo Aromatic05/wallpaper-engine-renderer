@@ -94,6 +94,27 @@ void TestNonFiniteFallback() {
     Require(camera.GetViewProjectionMatrix().allFinite(),
             "non-finite node camera view-projection must remain finite");
 }
+
+void TestExplicitLookAtOrientation() {
+    // Pitched and yawed 3D camera (matching Arsenal's first camera-path keyframe):
+    // the view matrix must map `eye` to the origin and `center` onto the camera's -Z axis.
+    const Eigen::Vector3d eye(-3.544, 2.168, 2.274);
+    const Eigen::Vector3d center(-2.968, 1.777, 1.556);
+    const Eigen::Vector3d up(0.0, 1.0, 0.0);
+
+    wallpaper::SceneCamera camera(16.0f / 9.0f, 0.01f, 1000.0f, 50.0f);
+    camera.SetExplicitView(eye, center, up);
+
+    const Eigen::Matrix4d view = camera.GetViewMatrix();
+    const Eigen::Vector4d eye_vs = view * Eigen::Vector4d(eye.x(), eye.y(), eye.z(), 1.0);
+    const Eigen::Vector4d center_vs = view * Eigen::Vector4d(center.x(), center.y(), center.z(), 1.0);
+    const double          dist = (center - eye).norm();
+
+    Require(eye_vs.head<3>().norm() < 1e-6, "LookAt must map eye to view-space origin");
+    Require(std::abs(center_vs.x()) < 1e-6 && std::abs(center_vs.y()) < 1e-6 &&
+                std::abs(center_vs.z() + dist) < 1e-6,
+            "LookAt must map center onto the camera -Z forward axis");
+}
 } // namespace
 
 int main() {
@@ -101,5 +122,6 @@ int main() {
     TestMissingZAxisRepair();
     TestFullyDegenerateFallback();
     TestNonFiniteFallback();
+    TestExplicitLookAtOrientation();
     return 0;
 }
