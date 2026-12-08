@@ -316,9 +316,14 @@ bool CreateTextPipelineForPrimitive(const Device&                         device
     if (!vertex_layout.has_value()) return false;
 
     VkPipelineColorBlendAttachmentState blend_state {};
-    blend_state.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT |
-                                 VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
+    VkColorComponentFlags color_mask =
+        VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT;
+    if (offscreen_output) {
+        color_mask |= VK_COLOR_COMPONENT_A_BIT;
+    }
+    blend_state.colorWriteMask = color_mask;
     SetBlend(ResolveTextPassBlendMode(offscreen_output), blend_state);
+    SetAlphaBlendWritePolicy(offscreen_output, blend_state);
 
     GraphicsPipeline pipeline;
     pipeline.toDefault();
