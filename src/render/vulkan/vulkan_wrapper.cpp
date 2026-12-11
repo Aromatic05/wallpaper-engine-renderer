@@ -1,4 +1,5 @@
 #include "vvk/vulkan_wrapper.hpp"
+#include <cstring>
 
 namespace
 {
