@@ -30,7 +30,7 @@ static constexpr std::string_view SHADER_PLACEHOLD { "__SHADER_PLACEHOLD__" };
 #define SHADER_SRC_DIR "prepared-shaders02"
 #define SHADER_SRC_SUFFIX "wpsrc"
 
-static constexpr int              kPreparedShaderSourceVersion { 6 };
+static constexpr int              kPreparedShaderSourceVersion { 7 };
 static constexpr std::string_view kPreparedShaderPipelineKey {
     "prepared-shader-v20-directive-terminator-sanitize\n"
 };
@@ -2467,8 +2467,10 @@ inline ExpandedShaderSource ExpandShaderSource(fs::VFS& vfs, const std::string& 
     }
 
     result.include_src = LoadGlslInclude(vfs, result.include_src);
-    result.expanded_src = result.src_without_includes;
-    result.expanded_src.insert(FindIncludeInsertPos(result.expanded_src, 0), result.include_src);
+    // Expand `#include` directives in-place so conditional blocks and macro definitions
+    // (such as `#if SOFTBLENDING` / `#define SOFTBLEND_DEPTH_SAMPLER g_Texture2` before
+    // `#include "common_softblending.h"`) stay in lexical order for DXC preprocessing.
+    result.expanded_src = LoadGlslInclude(vfs, src);
     return result;
 }
 
