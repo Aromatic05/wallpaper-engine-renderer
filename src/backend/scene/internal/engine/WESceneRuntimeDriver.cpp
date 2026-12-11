@@ -35,7 +35,10 @@
 
 #include "api/scene/WESceneOutput.hpp"
 #include <atomic>
+#include <cctype>
+#include <cerrno>
 #include <chrono>
+#include <cstdlib>
 #include <charconv>
 #include <cmath>
 #include <iterator>
@@ -156,9 +159,16 @@ std::optional<std::array<float, 3>> ParseColorString(std::string_view value) {
         if (end == std::string_view::npos) return std::nullopt;
 
         const std::string_view token = value.substr(start, end - start);
-        float                  channel { 0.0f };
-        const auto [ptr, ec] = std::from_chars(token.data(), token.data() + token.size(), channel);
-        if (ec != std::errc() || ptr != token.data() + token.size()) return std::nullopt;
+        if (token.empty() || std::isspace(static_cast<unsigned char>(token.front()))) {
+            return std::nullopt;
+        }
+        const std::string token_str(token);
+        char*             ptr { nullptr };
+        errno                 = 0;
+        const float channel   = std::strtof(token_str.c_str(), &ptr);
+        if (errno == ERANGE || ptr != token_str.c_str() + token_str.size()) {
+            return std::nullopt;
+        }
 
         color[index] = channel;
         start        = end + 1;
