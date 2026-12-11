@@ -1750,7 +1750,7 @@ void VulkanRender::Impl::compileRenderGraph(Scene& scene, rg::RenderGraph& rg,
     if (refresh_resources_only && ! m_passes.empty()) {
         setRenderTargetSize(scene, rg);
 
-        const auto dirty_render_targets = scene.dirtyRenderTargetKeys;
+        auto       dirty_render_targets = scene.dirtyRenderTargetKeys;
         const auto dirty_text_layers    = scene.dirtyTextLayerIds;
         // A resource refresh can now be targeted either by render-target key or by text layer id.
         // Treating an empty render-target set as "refresh everything" was correct before direct
@@ -1760,6 +1760,27 @@ void VulkanRender::Impl::compileRenderGraph(Scene& scene, rg::RenderGraph& rg,
             ! dirty_render_targets.empty() || ! dirty_text_layers.empty();
         const bool refresh_all =
             scene.renderGraphAllResourcesDirty || ! has_targeted_dirty_resources;
+        if (! refresh_all && ! dirty_render_targets.empty()) {
+            // CopyPass::refreshResources() synchronizes destination targets (such as `_rt_link_*`
+            // published from resized text-bridge render targets) and reallocates their backing
+            // VkImage/VkImageView. Propagate dirty source targets across CopyPass edges so every
+            // downstream consumer rebinds the new destination handle instead of sampling a
+            // destroyed VkImageView.
+            bool propagated = true;
+            while (propagated) {
+                propagated = false;
+                for (auto* p : m_passes) {
+                    auto* copy_pass = dynamic_cast<CopyPass*>(p);
+                    if (copy_pass == nullptr) continue;
+                    const auto& desc = copy_pass->desc();
+                    if (! desc.src.empty() && ! desc.dst.empty() &&
+                        dirty_render_targets.count(desc.src) != 0 &&
+                        dirty_render_targets.insert(desc.dst).second) {
+                        propagated = true;
+                    }
+                }
+            }
+        }
         std::size_t refreshed_passes = 0;
         std::size_t prepared_passes  = 0;
 

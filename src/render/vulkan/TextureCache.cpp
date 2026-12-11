@@ -1196,7 +1196,7 @@ bool TextureCache::ReleaseRenderTarget(std::string_view key) {
     query->query_keys.erase(key_string);
     m_query_map.erase(query_it);
 
-    if (! query->query_keys.empty()) {
+    if (! query->query_keys.empty() || query->shared_in_graph) {
         query->share_ready = false;
         LOG_INFO("TextureCacheRelease: render-target key='%s' detached shared-entry remaining=%zu "
                  "bytes=%zu images=%zu",
@@ -1266,7 +1266,7 @@ std::optional<ImageParameters> TextureCache::Query(std::string_view key, Texture
                         content_hash.width,
                         content_hash.height);
 
-            if (query->query_keys.size() > 1) {
+            if (query->query_keys.size() > 1 || query->shared_in_graph) {
                 // A reusable image can be shared by multiple logical render-target keys. When only
                 // one key changes size, detach that key into a fresh cache entry so the remaining
                 // users keep sampling their still-valid image instead of being silently resized.
@@ -1299,6 +1299,7 @@ std::optional<ImageParameters> TextureCache::Query(std::string_view key, Texture
         if (query->content_hash != tex_hash) continue;
 
         query->share_ready = false;
+        query->shared_in_graph = true;
         query->persist     = persist;
         query->query_keys.insert(key_string);
 
@@ -1353,6 +1354,7 @@ void TextureCache::MarkShareReady(std::string_view key) {
     // A texture entry is reusable only after every logical key that still references it has reached
     // its last read. This makes per-key resize safe for shared render targets while preserving the
     // old transient-reuse behavior for unshared effect outputs.
+    query->shared_in_graph = true;
     query->query_keys.erase(key_string);
     m_query_map.erase(query_it);
     query->share_ready = query->query_keys.empty();

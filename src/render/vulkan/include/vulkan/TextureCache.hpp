@@ -124,6 +124,7 @@ private:
     struct QueryTex {
         idx                index { 0 };
         bool               share_ready { false };
+        bool               shared_in_graph { false };
         bool               persist { false };
         TexHash            content_hash;
         VmaImageParameters image;
