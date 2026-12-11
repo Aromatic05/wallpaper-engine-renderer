@@ -16,7 +16,8 @@ if(NOT APPLE)
       gio-2.0)
   set(HANABI_VIDEO_TEXTURE_CACHE_SRC VideoTextureCache.cpp)
 else()
-  set(HANABI_VIDEO_TEXTURE_CACHE_SRC VideoTextureCacheStub.cpp)
+  set(HANABI_VIDEO_TEXTURE_CACHE_SRC VideoTextureCacheMac.mm)
+  set_source_files_properties(VideoTextureCacheMac.mm PROPERTIES COMPILE_FLAGS "-fobjc-arc")
 endif()
 
 add_library(${LIB_NAME}
@@ -44,6 +45,13 @@ PRIVATE
 	SPIRV
     $<$<BOOL:${GSTREAMER_FOUND}>:${GSTREAMER_LIBRARIES}>
 )
+if(APPLE)
+  target_link_libraries(${LIB_NAME} PRIVATE
+      "-framework AVFoundation"
+      "-framework CoreMedia"
+      "-framework CoreVideo"
+      "-framework Foundation")
+endif()
 target_include_directories(${LIB_NAME}
   PUBLIC include
          ../../../include
