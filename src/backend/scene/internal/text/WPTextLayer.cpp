@@ -2067,6 +2067,20 @@ CTFontRef ResolveCoreTextFont(fs::VFS& vfs, const std::string& font_spec, double
     static std::mutex                                           cache_mutex;
     static std::unordered_map<std::string, CTFontDescriptorRef> descriptor_cache;
 
+    auto cache_and_create = [&](const std::string& key, CTFontDescriptorRef desc) -> CTFontRef {
+        if (desc == nullptr) return nullptr;
+        CFRetain(desc);
+        {
+            std::lock_guard<std::mutex> lock(cache_mutex);
+            auto [it, inserted] = descriptor_cache.emplace(key, desc);
+            if (! inserted) {
+                CFRelease(desc);
+                desc = it->second;
+            }
+        }
+        return CTFontCreateWithFontDescriptor(desc, std::max(1.0, pixel_size), nullptr);
+    };
+
     const double clamped_size = std::max(1.0, pixel_size);
     if (! font_spec.empty()) {
         CTFontDescriptorRef cached_desc = nullptr;
@@ -2081,71 +2095,83 @@ CTFontRef ResolveCoreTextFont(fs::VFS& vfs, const std::string& font_spec, double
             return CTFontCreateWithFontDescriptor(cached_desc, clamped_size, nullptr);
         }
 
-        // 1. Try loading embedded font bytes directly from VFS into memory (zero disk I/O).
-        std::string vfs_path = font_spec;
-        if (vfs_path.rfind("/assets/", 0) != 0) {
-            if (! vfs_path.empty() && vfs_path.front() == '/') {
-                vfs_path = "/assets" + vfs_path;
-            } else {
-                vfs_path = "/assets/" + vfs_path;
-            }
-        }
-        std::shared_ptr<fs::IBinaryStream> stream = vfs.Open(vfs_path);
-        if (! stream && vfs_path != font_spec) {
-            stream = vfs.Open(font_spec);
-        }
-        if (stream) {
-            const auto byte_size = stream->Size();
-            if (byte_size > 0 && byte_size <= 64 * 1024 * 1024) {
-                std::vector<uint8_t> bytes(static_cast<size_t>(byte_size));
-                const auto           read_bytes =
-                    stream->Read(reinterpret_cast<char*>(bytes.data()), bytes.size());
-                if (read_bytes > 0) {
-                    CFDataRef cf_data = CFDataCreate(
-                        kCFAllocatorDefault, bytes.data(), static_cast<CFIndex>(read_bytes));
-                    if (cf_data != nullptr) {
-                        CFArrayRef descriptors = CTFontManagerCreateFontDescriptorsFromData(cf_data);
-                        CFRelease(cf_data);
-                        if (descriptors != nullptr) {
-                            if (CFArrayGetCount(descriptors) > 0) {
-                                auto desc = static_cast<CTFontDescriptorRef>(
-                                    CFArrayGetValueAtIndex(descriptors, 0));
-                                if (desc != nullptr) {
-                                    CFRetain(desc);
-                                    {
-                                        std::lock_guard<std::mutex> lock(cache_mutex);
-                                        auto [it, inserted] =
-                                            descriptor_cache.emplace(font_spec, desc);
-                                        if (! inserted) {
-                                            CFRelease(desc);
-                                            desc = it->second;
-                                        }
+        // 1. Try loading embedded font bytes directly from VFS into memory (zero disk I/O),
+        //    only for actual font asset files present in VFS (avoid spamming VFS errors for
+        //    systemfont_* aliases).
+        if (! font_spec.starts_with("systemfont_") && IsSupportedFontAssetPath(font_spec)) {
+            const std::string asset_path = NormalizeAssetPath(vfs, font_spec);
+            if (vfs.Contains(asset_path)) {
+                std::shared_ptr<fs::IBinaryStream> stream = vfs.Open(asset_path);
+                if (stream) {
+                    const auto byte_size = stream->Size();
+                    if (byte_size > 0 && byte_size <= 64 * 1024 * 1024) {
+                        std::vector<uint8_t> bytes(static_cast<size_t>(byte_size));
+                        const auto           read_bytes =
+                            stream->Read(reinterpret_cast<char*>(bytes.data()), bytes.size());
+                        if (read_bytes > 0) {
+                            CFDataRef cf_data = CFDataCreate(kCFAllocatorDefault,
+                                                             bytes.data(),
+                                                             static_cast<CFIndex>(read_bytes));
+                            if (cf_data != nullptr) {
+                                CFArrayRef descriptors =
+                                    CTFontManagerCreateFontDescriptorsFromData(cf_data);
+                                CFRelease(cf_data);
+                                if (descriptors != nullptr) {
+                                    if (CFArrayGetCount(descriptors) > 0) {
+                                        auto desc = static_cast<CTFontDescriptorRef>(
+                                            CFArrayGetValueAtIndex(descriptors, 0));
+                                        CTFontRef font = cache_and_create(font_spec, desc);
+                                        CFRelease(descriptors);
+                                        if (font != nullptr) return font;
                                     }
-                                    CTFontRef font =
-                                        CTFontCreateWithFontDescriptor(desc, clamped_size, nullptr);
                                     CFRelease(descriptors);
-                                    if (font != nullptr) return font;
                                 }
                             }
-                            CFRelease(descriptors);
                         }
                     }
                 }
             }
         }
 
-        // 2. Try matching a system font name directly.
+        // 2. Resolve systemfont_* aliases and Windows system font names to native macOS fonts.
+        std::string       family       = NormalizeSystemFontAlias(font_spec);
+        const std::string lower_family = LowercaseAscii(family);
+        if (lower_family == "consolas" || lower_family == "monospace") {
+            family = "Menlo";
+        } else if (lower_family == "segoe ui" || lower_family == "sans" ||
+                   lower_family == "sans-serif" || lower_family == "default") {
+            CTFontRef ui_font =
+                CTFontCreateUIFontForLanguage(kCTFontUIFontSystem, clamped_size, nullptr);
+            if (ui_font != nullptr) {
+                CTFontDescriptorRef desc = CTFontCopyFontDescriptor(ui_font);
+                if (desc != nullptr) {
+                    CFRelease(ui_font);
+                    CTFontRef cached = cache_and_create(font_spec, desc);
+                    CFRelease(desc);
+                    if (cached != nullptr) return cached;
+                } else {
+                    return ui_font;
+                }
+            }
+        } else if (lower_family == "courier new") {
+            family = "Courier New";
+        } else if (lower_family == "arial") {
+            family = "Arial";
+        } else if (lower_family == "times new roman") {
+            family = "Times New Roman";
+        }
+
         CFStringRef cf_name = CFStringCreateWithBytes(
             kCFAllocatorDefault,
-            reinterpret_cast<const UInt8*>(font_spec.data()),
-            static_cast<CFIndex>(font_spec.size()),
+            reinterpret_cast<const UInt8*>(family.data()),
+            static_cast<CFIndex>(family.size()),
             kCFStringEncodingUTF8,
             false);
         if (cf_name != nullptr) {
             CTFontDescriptorRef desc = CTFontDescriptorCreateWithNameAndSize(cf_name, clamped_size);
             CFRelease(cf_name);
             if (desc != nullptr) {
-                CTFontRef font = CTFontCreateWithFontDescriptor(desc, clamped_size, nullptr);
+                CTFontRef font = cache_and_create(font_spec, desc);
                 CFRelease(desc);
                 if (font != nullptr) return font;
             }
