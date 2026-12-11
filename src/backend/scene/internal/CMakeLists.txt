@@ -67,25 +67,35 @@ target_link_libraries(
           wpParticle
           wpTimer
           nlohmann_json
-          ${LZ4_LIBRARIES}
+          ${LZ4_LINK_LIBRARIES}
           ${CMAKE_THREAD_LIBS_INIT}
           ${CMAKE_DL_LIBS})
+target_include_directories(${LIB_NAME} PRIVATE ${LZ4_INCLUDE_DIRS})
 
-target_link_libraries(${LIB_NAME} PRIVATE
-  ${PANGOCAIRO_LIBRARIES}
-  ${PANGOFT2_LIBRARIES}
-  ${FONTCONFIG_LIBRARIES}
-  ${FREETYPE2_LIBRARIES})
-target_include_directories(${LIB_NAME} PRIVATE
-  ${PANGOCAIRO_INCLUDE_DIRS}
-  ${PANGOFT2_INCLUDE_DIRS}
-  ${FONTCONFIG_INCLUDE_DIRS}
-  ${FREETYPE2_INCLUDE_DIRS})
-target_compile_options(${LIB_NAME} PRIVATE
-  ${PANGOCAIRO_CFLAGS_OTHER}
-  ${PANGOFT2_CFLAGS_OTHER}
-  ${FONTCONFIG_CFLAGS_OTHER}
-  ${FREETYPE2_CFLAGS_OTHER})
+if(APPLE)
+  target_compile_definitions(${LIB_NAME} PRIVATE WP_TEXT_BACKEND_CORETEXT=1)
+  target_link_libraries(${LIB_NAME} PRIVATE
+    "-framework CoreText"
+    "-framework CoreGraphics"
+    "-framework CoreFoundation")
+else()
+  target_compile_definitions(${LIB_NAME} PRIVATE WP_TEXT_BACKEND_PANGO=1)
+  target_link_libraries(${LIB_NAME} PRIVATE
+    ${PANGOCAIRO_LIBRARIES}
+    ${PANGOFT2_LIBRARIES}
+    ${FONTCONFIG_LIBRARIES}
+    ${FREETYPE2_LIBRARIES})
+  target_include_directories(${LIB_NAME} PRIVATE
+    ${PANGOCAIRO_INCLUDE_DIRS}
+    ${PANGOFT2_INCLUDE_DIRS}
+    ${FONTCONFIG_INCLUDE_DIRS}
+    ${FREETYPE2_INCLUDE_DIRS})
+  target_compile_options(${LIB_NAME} PRIVATE
+    ${PANGOCAIRO_CFLAGS_OTHER}
+    ${PANGOFT2_CFLAGS_OTHER}
+    ${FONTCONFIG_CFLAGS_OTHER}
+    ${FREETYPE2_CFLAGS_OTHER})
+endif()
 
 target_include_directories(${LIB_NAME} PRIVATE
   .

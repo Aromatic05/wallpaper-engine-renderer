@@ -17,15 +17,20 @@
 #include <unordered_set>
 #include <vector>
 
+#include <Eigen/Geometry>
+
+#if defined(WP_TEXT_BACKEND_PANGO)
 #include <cairo/cairo.h>
 #include <fontconfig/fontconfig.h>
 #include <pango/pangocairo.h>
 #include <pango/pangofc-fontmap.h>
-
-#include <Eigen/Geometry>
-
 #include <ft2build.h>
 #include FT_FREETYPE_H
+#elif defined(WP_TEXT_BACKEND_CORETEXT)
+#include <CoreFoundation/CoreFoundation.h>
+#include <CoreGraphics/CoreGraphics.h>
+#include <CoreText/CoreText.h>
+#endif
 
 #include "fs/VFS.h"
 #include "scene/SceneCamera.h"
@@ -287,6 +292,42 @@ bool IsSupportedFontAssetPath(std::string_view path) {
     return extension == ".ttf" || extension == ".otf";
 }
 
+std::shared_ptr<Image> BuildImageFromRgbaPixels(const std::string&       texture_key,
+                                                int                      width,
+                                                int                      height,
+                                                std::unique_ptr<uint8_t[]> rgba) {
+    if (width <= 0 || height <= 0 || rgba == nullptr) return nullptr;
+
+    auto image                     = std::make_shared<Image>();
+    image->key                     = texture_key;
+    image->header.width            = width;
+    image->header.height           = height;
+    image->header.mapWidth         = width;
+    image->header.mapHeight        = height;
+    image->header.count            = 1;
+    image->header.format           = TextureFormat::RGBA8;
+    image->header.type             = ImageType::PNG;
+    image->header.sample.wrapS     = TextureWrap::CLAMP_TO_EDGE;
+    image->header.sample.wrapT     = TextureWrap::CLAMP_TO_EDGE;
+    image->header.sample.magFilter = TextureFilter::LINEAR;
+    image->header.sample.minFilter = TextureFilter::LINEAR;
+
+    image->slots.resize(1);
+    image->slots[0].width  = width;
+    image->slots[0].height = height;
+    ImageData mipmap;
+    mipmap.width  = width;
+    mipmap.height = height;
+    mipmap.size =
+        static_cast<isize>(static_cast<size_t>(width) * static_cast<size_t>(height) * 4);
+    mipmap.data = ImageDataPtr(rgba.release(), [](uint8_t* ptr) {
+        delete[] ptr;
+    });
+    image->slots[0].mipmaps.push_back(std::move(mipmap));
+    return image;
+}
+
+#if defined(WP_TEXT_BACKEND_PANGO)
 struct AssetFontCacheEntry {
     std::string request_path;
     std::string asset_path;
@@ -542,6 +583,7 @@ PangoAlignment ToPangoAlignment(std::string_view alignment) {
     if (alignment == "right") return PANGO_ALIGN_RIGHT;
     return PANGO_ALIGN_LEFT;
 }
+#endif
 
 Eigen::Vector3f AlignmentOffset(std::string_view alignment, std::array<float, 2> size);
 
@@ -867,6 +909,7 @@ bool PropertyHasScriptOrAnimation(const nlohmann::json& json, const char* name) 
             (value.contains("animation") && ! value.at("animation").is_null()));
 }
 
+#if defined(WP_TEXT_BACKEND_PANGO)
 std::optional<std::string> ResolveFontFamily(fs::VFS& vfs, const std::string& font) {
     if (font.empty()) {
         return std::string("Sans");
@@ -1139,41 +1182,6 @@ void NormalizeGlyphQuadSourceBounds(std::vector<TextRasterLayoutResult::GlyphQua
         quad.source_rect[0] -= bounds.min_x;
         quad.source_rect[1] -= bounds.min_y;
     }
-}
-
-std::shared_ptr<Image> BuildImageFromRgbaPixels(const std::string&             texture_key,
-                                                int                            width,
-                                                int                            height,
-                                                std::unique_ptr<uint8_t[]> rgba) {
-    if (width <= 0 || height <= 0 || rgba == nullptr) return nullptr;
-
-    auto image                     = std::make_shared<Image>();
-    image->key                     = texture_key;
-    image->header.width            = width;
-    image->header.height           = height;
-    image->header.mapWidth         = width;
-    image->header.mapHeight        = height;
-    image->header.count            = 1;
-    image->header.format           = TextureFormat::RGBA8;
-    image->header.type             = ImageType::PNG;
-    image->header.sample.wrapS     = TextureWrap::CLAMP_TO_EDGE;
-    image->header.sample.wrapT     = TextureWrap::CLAMP_TO_EDGE;
-    image->header.sample.magFilter = TextureFilter::LINEAR;
-    image->header.sample.minFilter = TextureFilter::LINEAR;
-
-    image->slots.resize(1);
-    image->slots[0].width  = width;
-    image->slots[0].height = height;
-    ImageData mipmap;
-    mipmap.width  = width;
-    mipmap.height = height;
-    mipmap.size =
-        static_cast<isize>(static_cast<size_t>(width) * static_cast<size_t>(height) * 4);
-    mipmap.data = ImageDataPtr(rgba.release(), [](uint8_t* ptr) {
-        delete[] ptr;
-    });
-    image->slots[0].mipmaps.push_back(std::move(mipmap));
-    return image;
 }
 
 struct TextGlyphBitmap {
@@ -2054,6 +2062,482 @@ bool GenerateTextLayoutImage(fs::VFS& vfs, wpscene::WPTextObject& object,
     cairo_surface_destroy(surface);
     return true;
 }
+#elif defined(WP_TEXT_BACKEND_CORETEXT)
+CTFontRef ResolveCoreTextFont(fs::VFS& vfs, const std::string& font_spec, double pixel_size) {
+    static std::mutex                                           cache_mutex;
+    static std::unordered_map<std::string, CTFontDescriptorRef> descriptor_cache;
+
+    const double clamped_size = std::max(1.0, pixel_size);
+    if (! font_spec.empty()) {
+        CTFontDescriptorRef cached_desc = nullptr;
+        {
+            std::lock_guard<std::mutex> lock(cache_mutex);
+            auto it = descriptor_cache.find(font_spec);
+            if (it != descriptor_cache.end()) {
+                cached_desc = it->second;
+            }
+        }
+        if (cached_desc != nullptr) {
+            return CTFontCreateWithFontDescriptor(cached_desc, clamped_size, nullptr);
+        }
+
+        // 1. Try loading embedded font bytes directly from VFS into memory (zero disk I/O).
+        std::string vfs_path = font_spec;
+        if (vfs_path.rfind("/assets/", 0) != 0) {
+            if (! vfs_path.empty() && vfs_path.front() == '/') {
+                vfs_path = "/assets" + vfs_path;
+            } else {
+                vfs_path = "/assets/" + vfs_path;
+            }
+        }
+        std::shared_ptr<fs::IBinaryStream> stream = vfs.Open(vfs_path);
+        if (! stream && vfs_path != font_spec) {
+            stream = vfs.Open(font_spec);
+        }
+        if (stream) {
+            const auto byte_size = stream->Size();
+            if (byte_size > 0 && byte_size <= 64 * 1024 * 1024) {
+                std::vector<uint8_t> bytes(static_cast<size_t>(byte_size));
+                const auto           read_bytes =
+                    stream->Read(reinterpret_cast<char*>(bytes.data()), bytes.size());
+                if (read_bytes > 0) {
+                    CFDataRef cf_data = CFDataCreate(
+                        kCFAllocatorDefault, bytes.data(), static_cast<CFIndex>(read_bytes));
+                    if (cf_data != nullptr) {
+                        CFArrayRef descriptors = CTFontManagerCreateFontDescriptorsFromData(cf_data);
+                        CFRelease(cf_data);
+                        if (descriptors != nullptr) {
+                            if (CFArrayGetCount(descriptors) > 0) {
+                                auto desc = static_cast<CTFontDescriptorRef>(
+                                    CFArrayGetValueAtIndex(descriptors, 0));
+                                if (desc != nullptr) {
+                                    CFRetain(desc);
+                                    {
+                                        std::lock_guard<std::mutex> lock(cache_mutex);
+                                        auto [it, inserted] =
+                                            descriptor_cache.emplace(font_spec, desc);
+                                        if (! inserted) {
+                                            CFRelease(desc);
+                                            desc = it->second;
+                                        }
+                                    }
+                                    CTFontRef font =
+                                        CTFontCreateWithFontDescriptor(desc, clamped_size, nullptr);
+                                    CFRelease(descriptors);
+                                    if (font != nullptr) return font;
+                                }
+                            }
+                            CFRelease(descriptors);
+                        }
+                    }
+                }
+            }
+        }
+
+        // 2. Try matching a system font name directly.
+        CFStringRef cf_name = CFStringCreateWithBytes(
+            kCFAllocatorDefault,
+            reinterpret_cast<const UInt8*>(font_spec.data()),
+            static_cast<CFIndex>(font_spec.size()),
+            kCFStringEncodingUTF8,
+            false);
+        if (cf_name != nullptr) {
+            CTFontDescriptorRef desc = CTFontDescriptorCreateWithNameAndSize(cf_name, clamped_size);
+            CFRelease(cf_name);
+            if (desc != nullptr) {
+                CTFontRef font = CTFontCreateWithFontDescriptor(desc, clamped_size, nullptr);
+                CFRelease(desc);
+                if (font != nullptr) return font;
+            }
+        }
+    }
+
+    return CTFontCreateUIFontForLanguage(kCTFontUIFontSystem, clamped_size, nullptr);
+}
+
+bool GenerateTextLayoutImage(fs::VFS& vfs, wpscene::WPTextObject& object,
+                             const std::string& texture_key, double render_scale,
+                             double authoring_scale,
+                             TextRasterLayoutResult* out_image, std::string* /*out_error*/) {
+    if (out_image == nullptr) return false;
+
+    const auto  authored_padding = ResolveTextLayoutPadding(object);
+    const float raster_density   = ResolveTextRasterDensityFactor(object);
+
+    double scene_geometry_scale          = ResolveBaseTextGeometryScale(authoring_scale);
+    double display_units_per_layout_unit = 1.0;
+    double raster_scale                  = 1.0;
+    double display_scale                 = 1.0;
+    const auto refresh_text_scales       = [&]() {
+        display_units_per_layout_unit = 1.0 / scene_geometry_scale;
+        raster_scale = std::clamp(
+            std::max(1.0, render_scale * static_cast<double>(raster_density)) /
+                scene_geometry_scale,
+            1.0,
+            4.0);
+        display_scale = display_units_per_layout_unit / raster_scale;
+    };
+    refresh_text_scales();
+
+    const auto scale_display_metric_to_layout_pixels = [&](double value, int min_value) -> int {
+        if (! std::isfinite(value)) return min_value;
+        return std::max(min_value, static_cast<int>(std::lround(value * scene_geometry_scale)));
+    };
+
+    std::array<int32_t, 4> padding {
+        scale_display_metric_to_layout_pixels(static_cast<double>(authored_padding[0]),
+                                              authored_padding[0] > 0 ? 1 : 0),
+        scale_display_metric_to_layout_pixels(static_cast<double>(authored_padding[1]),
+                                              authored_padding[1] > 0 ? 1 : 0),
+        scale_display_metric_to_layout_pixels(static_cast<double>(authored_padding[2]),
+                                              authored_padding[2] > 0 ? 1 : 0),
+        scale_display_metric_to_layout_pixels(static_cast<double>(authored_padding[3]),
+                                              authored_padding[3] > 0 ? 1 : 0),
+    };
+    int padding_horizontal = TextPaddingHorizontal(padding);
+    int padding_vertical   = TextPaddingVertical(padding);
+
+    const double font_pixel_size =
+        std::max(1.0, static_cast<double>(object.pointsize)) * (kBaseTextResolutionDpi / 72.0);
+    CTFontRef ct_font = ResolveCoreTextFont(vfs, object.font, font_pixel_size);
+    if (ct_font == nullptr) return false;
+
+    CTTextAlignment ct_align = kCTTextAlignmentCenter;
+    if (object.horizontalalign == "left") {
+        ct_align = kCTTextAlignmentLeft;
+    } else if (object.horizontalalign == "right") {
+        ct_align = kCTTextAlignmentRight;
+    }
+    CTLineBreakMode         ct_wrap           = kCTLineBreakByWordWrapping;
+    CTParagraphStyleSetting style_settings[2] = {
+        { kCTParagraphStyleSpecifierAlignment, sizeof(ct_align), &ct_align },
+        { kCTParagraphStyleSpecifierLineBreakMode, sizeof(ct_wrap), &ct_wrap },
+    };
+    CTParagraphStyleRef para_style = CTParagraphStyleCreate(style_settings, 2);
+
+    CGColorSpaceRef rgb_cs        = CGColorSpaceCreateDeviceRGB();
+    const CGFloat   white_rgba[4] = { 1.0, 1.0, 1.0, 1.0 };
+    CGColorRef      white_color   = CGColorCreate(rgb_cs, white_rgba);
+
+    const void* attr_keys[3] = {
+        kCTFontAttributeName,
+        kCTParagraphStyleAttributeName,
+        kCTForegroundColorAttributeName,
+    };
+    const void* attr_vals[3] = {
+        ct_font,
+        para_style,
+        white_color,
+    };
+    CFDictionaryRef attrs = CFDictionaryCreate(
+        kCFAllocatorDefault,
+        attr_keys,
+        attr_vals,
+        3,
+        &kCFTypeDictionaryKeyCallBacks,
+        &kCFTypeDictionaryValueCallBacks);
+
+    const std::string& text = object.text;
+    CFStringRef cf_text = CFStringCreateWithBytes(
+        kCFAllocatorDefault,
+        reinterpret_cast<const UInt8*>(text.data()),
+        static_cast<CFIndex>(text.size()),
+        kCFStringEncodingUTF8,
+        false);
+    if (cf_text == nullptr) {
+        cf_text = CFSTR("");
+        CFRetain(cf_text);
+    }
+
+    CFAttributedStringRef attr_str =
+        CFAttributedStringCreate(kCFAllocatorDefault, cf_text, attrs);
+    CTFramesetterRef framesetter = CTFramesetterCreateWithAttributedString(attr_str);
+
+    int requested_max_width = 0;
+    if (object.limitwidth) {
+        if (object.maxwidth > 0) {
+            requested_max_width =
+                scale_display_metric_to_layout_pixels(static_cast<double>(object.maxwidth), 1);
+        } else if (object.size_explicit && object.size[0] > 0.0f) {
+            requested_max_width =
+                scale_display_metric_to_layout_pixels(static_cast<double>(object.size[0]), 1);
+        }
+    }
+
+    const CGFloat wrap_width =
+        requested_max_width > 0
+            ? static_cast<CGFloat>(std::max(1, requested_max_width - padding_horizontal))
+            : CGFLOAT_MAX;
+    const CGSize suggested = CTFramesetterSuggestFrameSizeWithConstraints(
+        framesetter, CFRangeMake(0, 0), nullptr, CGSizeMake(wrap_width, CGFLOAT_MAX), nullptr);
+
+    const int bounds_width  = std::max(1, static_cast<int>(std::ceil(suggested.width)));
+    const int bounds_height = std::max(1, static_cast<int>(std::ceil(suggested.height)));
+
+    const double measured_geometry_scale =
+        ResolveMeasuredTextGeometryScale(object, scene_geometry_scale, bounds_width, bounds_height);
+    if (std::abs(measured_geometry_scale - scene_geometry_scale) > 0.000001) {
+        scene_geometry_scale = measured_geometry_scale;
+        refresh_text_scales();
+        padding = {
+            scale_display_metric_to_layout_pixels(static_cast<double>(authored_padding[0]),
+                                                  authored_padding[0] > 0 ? 1 : 0),
+            scale_display_metric_to_layout_pixels(static_cast<double>(authored_padding[1]),
+                                                  authored_padding[1] > 0 ? 1 : 0),
+            scale_display_metric_to_layout_pixels(static_cast<double>(authored_padding[2]),
+                                                  authored_padding[2] > 0 ? 1 : 0),
+            scale_display_metric_to_layout_pixels(static_cast<double>(authored_padding[3]),
+                                                  authored_padding[3] > 0 ? 1 : 0),
+        };
+        padding_horizontal = TextPaddingHorizontal(padding);
+        padding_vertical   = TextPaddingVertical(padding);
+    }
+
+    int resolved_width =
+        scale_display_metric_to_layout_pixels(static_cast<double>(object.size[0]), 1);
+    int resolved_height =
+        scale_display_metric_to_layout_pixels(static_cast<double>(object.size[1]), 1);
+    if (! object.size_explicit || object.size[0] <= 0.0f || object.size[1] <= 0.0f) {
+        resolved_width =
+            requested_max_width > 0 ? requested_max_width
+                                    : std::max(bounds_width + padding_horizontal, 1);
+        resolved_height = std::max(bounds_height + padding_vertical, 1);
+        object.size     = {
+            static_cast<float>(static_cast<double>(resolved_width) *
+                               display_units_per_layout_unit),
+            static_cast<float>(static_cast<double>(resolved_height) *
+                               display_units_per_layout_unit),
+        };
+    } else if (! object.limitwidth) {
+        resolved_width  = std::max(resolved_width, bounds_width + padding_horizontal);
+        resolved_height = std::max(resolved_height, bounds_height + padding_vertical);
+        object.size     = {
+            static_cast<float>(static_cast<double>(resolved_width) *
+                               display_units_per_layout_unit),
+            static_cast<float>(static_cast<double>(resolved_height) *
+                               display_units_per_layout_unit),
+        };
+    }
+
+    const int width  = resolved_width;
+    const int height = resolved_height;
+    int raster_width =
+        std::max(1, static_cast<int>(std::lround(static_cast<double>(width) * raster_scale)));
+    int raster_height =
+        std::max(1, static_cast<int>(std::lround(static_cast<double>(height) * raster_scale)));
+    constexpr int kMaxCoreTextRasterExtent = 2048;
+    if (raster_width > kMaxCoreTextRasterExtent || raster_height > kMaxCoreTextRasterExtent) {
+        const double shrink = std::min(
+            static_cast<double>(kMaxCoreTextRasterExtent) / static_cast<double>(raster_width),
+            static_cast<double>(kMaxCoreTextRasterExtent) / static_cast<double>(raster_height));
+        raster_scale *= shrink;
+        display_scale = display_units_per_layout_unit / raster_scale;
+        raster_width =
+            std::max(1, static_cast<int>(std::lround(static_cast<double>(width) * raster_scale)));
+        raster_height =
+            std::max(1, static_cast<int>(std::lround(static_cast<double>(height) * raster_scale)));
+    }
+
+    const std::array<float, 2> full_display_size {
+        static_cast<float>(static_cast<double>(width) * display_units_per_layout_unit),
+        static_cast<float>(static_cast<double>(height) * display_units_per_layout_unit),
+    };
+
+    std::vector<uint8_t> canvas(
+        static_cast<size_t>(raster_width) * static_cast<size_t>(raster_height) * 4, 0);
+    CGContextRef ctx = CGBitmapContextCreate(
+        canvas.data(),
+        static_cast<size_t>(raster_width),
+        static_cast<size_t>(raster_height),
+        8,
+        static_cast<size_t>(raster_width) * 4,
+        rgb_cs,
+        kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big);
+
+    if (ctx != nullptr && ! text.empty()) {
+        CGContextSetAllowsAntialiasing(ctx, true);
+        CGContextSetShouldAntialias(ctx, true);
+        CGContextSetAllowsFontSmoothing(ctx, false);
+        CGContextSetShouldSmoothFonts(ctx, false);
+        CGContextScaleCTM(ctx, raster_scale, raster_scale);
+
+        const double inner_x = static_cast<double>(padding[3]);
+        const double inner_w = std::max(1.0, static_cast<double>(width - padding_horizontal));
+        const double inner_h = std::max(1.0, static_cast<double>(height - padding_vertical));
+        const double text_h  = std::min(inner_h, static_cast<double>(bounds_height));
+
+        // CoreGraphics origin is bottom-left; top padding sits at (height - padding[0]).
+        double box_bottom = static_cast<double>(padding[2]);
+        if (object.verticalalign == "top") {
+            box_bottom = std::max(0.0, static_cast<double>(height - padding[0]) - text_h);
+        } else if (object.verticalalign == "bottom") {
+            box_bottom = static_cast<double>(padding[2]);
+        } else {
+            box_bottom = static_cast<double>(padding[2]) + (inner_h - text_h) * 0.5;
+        }
+
+        CGRect text_rect = CGRectMake(inner_x, box_bottom, inner_w, text_h + 2.0);
+        CGPathRef path   = CGPathCreateWithRect(text_rect, nullptr);
+        CTFrameRef frame = CTFramesetterCreateFrame(framesetter, CFRangeMake(0, 0), path, nullptr);
+        if (frame != nullptr) {
+            if (object.limitrows && object.maxrows > 0) {
+                CFArrayRef           lines = CTFrameGetLines(frame);
+                CFIndex              count = CFArrayGetCount(lines);
+                CFIndex              limit = std::min<CFIndex>(count, object.maxrows);
+                std::vector<CGPoint> origins(static_cast<size_t>(count));
+                CTFrameGetLineOrigins(frame, CFRangeMake(0, count), origins.data());
+                for (CFIndex i = 0; i < limit; ++i) {
+                    auto line = static_cast<CTLineRef>(CFArrayGetValueAtIndex(lines, i));
+                    CGContextSetTextPosition(
+                        ctx,
+                        text_rect.origin.x + origins[static_cast<size_t>(i)].x,
+                        text_rect.origin.y + origins[static_cast<size_t>(i)].y);
+                    CTLineDraw(line, ctx);
+                }
+            } else {
+                CTFrameDraw(frame, ctx);
+            }
+            CFRelease(frame);
+        }
+        CGPathRelease(path);
+        CGContextFlush(ctx);
+    }
+
+    if (ctx != nullptr) CGContextRelease(ctx);
+    CFRelease(framesetter);
+    CFRelease(attr_str);
+    CFRelease(cf_text);
+    CFRelease(attrs);
+    CGColorRelease(white_color);
+    CGColorSpaceRelease(rgb_cs);
+    CFRelease(para_style);
+    CFRelease(ct_font);
+
+    // Scan actual rendered alpha coverage bounds (row 0 = top of image in CGBitmapContext memory).
+    int min_x = raster_width;
+    int min_y = raster_height;
+    int max_x = -1;
+    int max_y = -1;
+    for (int y = 0; y < raster_height; ++y) {
+        const uint8_t* row =
+            canvas.data() + static_cast<size_t>(y) * static_cast<size_t>(raster_width) * 4;
+        for (int x = 0; x < raster_width; ++x) {
+            if (row[x * 4 + 3] != 0) {
+                min_x = std::min(min_x, x);
+                min_y = std::min(min_y, y);
+                max_x = std::max(max_x, x);
+                max_y = std::max(max_y, y);
+            }
+        }
+    }
+
+    TextRasterLayoutResult result;
+    result.logical_size = full_display_size;
+    result.logical_source_size = {
+        static_cast<float>(raster_width),
+        static_cast<float>(raster_height),
+    };
+
+    if (max_x < min_x || max_y < min_y) {
+        auto placeholder =
+            CreateSceneScriptSolidImage(texture_key + "__glyph_page_0", { 0, 0, 0, 0 });
+        result.glyph_display_size = { 1.0f, 1.0f };
+        result.glyph_source_size  = { 1.0f, 1.0f };
+        result.glyph_pages.push_back(TextRasterLayoutResult::GlyphPage {
+            .image       = placeholder,
+            .source_size = { 1.0f, 1.0f },
+        });
+        *out_image = std::move(result);
+        return true;
+    }
+
+    const int gutter     = 1;
+    const int crop_min_x = std::max(0, min_x - gutter);
+    const int crop_min_y = std::max(0, min_y - gutter);
+    const int crop_max_x = std::min(raster_width - 1, max_x + gutter);
+    const int crop_max_y = std::min(raster_height - 1, max_y + gutter);
+    const int crop_w     = std::max(1, crop_max_x - crop_min_x + 1);
+    const int crop_h     = std::max(1, crop_max_y - crop_min_y + 1);
+
+    auto unpremul = std::unique_ptr<uint8_t[]>(
+        new uint8_t[static_cast<size_t>(crop_w) * static_cast<size_t>(crop_h) * 4]);
+    for (int y = 0; y < crop_h; ++y) {
+        const uint8_t* src_row = canvas.data() + static_cast<size_t>(crop_min_y + y) *
+                                                     static_cast<size_t>(raster_width) * 4;
+        uint8_t* dst_row =
+            unpremul.get() + static_cast<size_t>(y) * static_cast<size_t>(crop_w) * 4;
+        for (int x = 0; x < crop_w; ++x) {
+            const uint8_t* s = src_row + (crop_min_x + x) * 4;
+            uint8_t*       d = dst_row + x * 4;
+            const uint8_t  a = s[3];
+            if (a == 0) {
+                d[0] = d[1] = d[2] = d[3] = 0;
+            } else {
+                d[0] = static_cast<uint8_t>(std::min(255, (static_cast<int>(s[0]) * 255) / a));
+                d[1] = static_cast<uint8_t>(std::min(255, (static_cast<int>(s[1]) * 255) / a));
+                d[2] = static_cast<uint8_t>(std::min(255, (static_cast<int>(s[2]) * 255) / a));
+                d[3] = a;
+            }
+        }
+    }
+
+    const std::array<float, 2> cropped_display_size {
+        static_cast<float>(static_cast<double>(crop_w) * display_scale),
+        static_cast<float>(static_cast<double>(crop_h) * display_scale),
+    };
+    const auto scene_alignment = ResolveTextLayerSceneAlignment(object);
+    result.display_offset = ComputeCroppedDisplayOffset(
+        scene_alignment,
+        full_display_size,
+        static_cast<float>(crop_min_x) * static_cast<float>(display_scale),
+        static_cast<float>(crop_min_y) * static_cast<float>(display_scale),
+        cropped_display_size[0],
+        cropped_display_size[1]);
+    result.glyph_offset = ComputeCroppedContentCenter(
+        full_display_size,
+        static_cast<float>(crop_min_x) * static_cast<float>(display_scale),
+        static_cast<float>(crop_min_y) * static_cast<float>(display_scale),
+        cropped_display_size[0],
+        cropped_display_size[1]);
+    result.glyph_display_size = cropped_display_size;
+    result.glyph_source_size  = {
+        static_cast<float>(crop_w),
+        static_cast<float>(crop_h),
+    };
+    result.glyph_pages.push_back(TextRasterLayoutResult::GlyphPage {
+        .image = BuildImageFromRgbaPixels(
+            texture_key + "__glyph_page_0", crop_w, crop_h, std::move(unpremul)),
+        .source_size = {
+            static_cast<float>(crop_w),
+            static_cast<float>(crop_h),
+        },
+    });
+    result.glyph_quads.push_back(TextRasterLayoutResult::GlyphQuad {
+        .page_index  = 0,
+        .source_rect = { 0.0f, 0.0f, static_cast<float>(crop_w), static_cast<float>(crop_h) },
+        .atlas_rect  = { 0.0f, 0.0f, static_cast<float>(crop_w), static_cast<float>(crop_h) },
+    });
+
+    *out_image = std::move(result);
+    return true;
+}
+#else
+bool GenerateTextLayoutImage(fs::VFS& /*vfs*/, wpscene::WPTextObject& object,
+                             const std::string& /*texture_key*/, double /*render_scale*/,
+                             double /*authoring_scale*/,
+                             TextRasterLayoutResult* out_image, std::string* /*out_error*/) {
+    if (out_image == nullptr) return false;
+    const float width  = std::max(1.0f, object.size[0]);
+    const float height = std::max(1.0f, object.size[1]);
+    TextRasterLayoutResult result;
+    result.logical_size        = { width, height };
+    result.logical_source_size = { width, height };
+    result.glyph_display_size  = { 1.0f, 1.0f };
+    result.glyph_source_size   = { 1.0f, 1.0f };
+    *out_image = std::move(result);
+    return true;
+}
+#endif
 
 Eigen::Vector3f AlignmentOffset(std::string_view alignment, std::array<float, 2> size) {
     const float half_width  = size[0] * 0.5f;
