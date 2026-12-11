@@ -20,7 +20,9 @@
 #define MA_NO_WASAPI
 #define MA_NO_DSOUND
 #define MA_NO_WINMM
+#if ! defined(__APPLE__)
 #define MA_NO_COREAUDIO
+#endif
 #define MA_NO_ENCODING
 #define STB_VORBIS_HEADER_ONLY
 #include <miniaudio/extras/stb_vorbis.c> /* Enables Vorbis decoding. */

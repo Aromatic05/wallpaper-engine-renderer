@@ -25,6 +25,7 @@ PRIVATE
 if(APPLE)
     target_link_libraries(${LIB_NAME} PRIVATE
         "-framework CoreAudio"
+        "-framework CoreFoundation"
         "-framework Foundation"
         "-framework AudioToolbox"
     )
