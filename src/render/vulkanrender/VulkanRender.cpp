@@ -59,10 +59,17 @@ constexpr std::array base_device_exts {
     Extension { false, VK_EXT_IMAGE_DRM_FORMAT_MODIFIER_EXTENSION_NAME },
     Extension { false, VK_EXT_QUEUE_FAMILY_FOREIGN_EXTENSION_NAME },
     Extension { true, VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME },
+#if defined(__APPLE__)
+    Extension { false, VK_KHR_EXTERNAL_MEMORY_EXTENSION_NAME },
+    Extension { false, VK_KHR_EXTERNAL_SEMAPHORE_EXTENSION_NAME },
+    Extension { false, VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME },
+    Extension { false, VK_KHR_EXTERNAL_SEMAPHORE_FD_EXTENSION_NAME }
+#else
     Extension { true, VK_KHR_EXTERNAL_MEMORY_EXTENSION_NAME },
     Extension { true, VK_KHR_EXTERNAL_SEMAPHORE_EXTENSION_NAME },
     Extension { true, VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME },
     Extension { true, VK_KHR_EXTERNAL_SEMAPHORE_FD_EXTENSION_NAME }
+#endif
 };
 
 namespace
@@ -439,7 +446,11 @@ bool VulkanRender::Impl::init(RenderInitInfo info) {
                                                extent.width,
                                                extent.height,
                                                VK_IMAGE_TILING_OPTIMAL,
+#if defined(__APPLE__)
+                                               ExternalFrameExportMode::SHM,
+#else
                                                ExternalFrameExportMode::OPAQUE_FD,
+#endif
                                                info.consumer_dmabuf_formats_known,
                                                info.consumer_dmabuf_formats);
             if (! m_ex_swapchain) return false;

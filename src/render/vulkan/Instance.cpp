@@ -13,7 +13,12 @@ using namespace wallpaper::vulkan;
 
 constexpr std::array<InstanceLayer, 0> base_inst_layers {};
 
-constexpr std::array base_inst_exts { Extension { true, VK_EXT_DEBUG_UTILS_EXTENSION_NAME } };
+constexpr std::array base_inst_exts {
+    Extension { false, VK_EXT_DEBUG_UTILS_EXTENSION_NAME },
+#ifdef VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME
+    Extension { false, VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME },
+#endif
+};
 
 namespace
 {
@@ -221,7 +226,9 @@ bool Instance::Create(Instance& inst, std::span<const Extension> instExts,
     VVK_CHECK_BOOL_RE(CreatInstance(&inst.m_vinst, exts_vec, layers_vec, inst.m_dld));
     vvk::Load(*inst.m_vinst, inst.m_dld);
 
-    inst.m_debug_utils = SetupDebugCallback(inst.m_vinst);
+    if (inst.supportExt(VK_EXT_DEBUG_UTILS_EXTENSION_NAME)) {
+        inst.m_debug_utils = SetupDebugCallback(inst.m_vinst);
+    }
 
     // VK_CHECK_RESULT_ACT(return false, CreatInstance(&inst.m_inst, exts_vec, layers_vec));
     // VK_CHECK_RESULT_ACT(return false, setupDebugCallback(&inst.m_inst, inst.m_debug_utils));

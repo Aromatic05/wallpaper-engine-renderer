@@ -1,9 +1,12 @@
 find_package(OpenGL REQUIRED)
+find_package(Vulkan REQUIRED)
 pkg_check_modules(LZ4 REQUIRED liblz4)
-pkg_check_modules(PANGOCAIRO REQUIRED pangocairo)
-pkg_check_modules(PANGOFT2 REQUIRED pangoft2)
-pkg_check_modules(FONTCONFIG REQUIRED fontconfig)
-pkg_check_modules(FREETYPE2 REQUIRED freetype2)
+if(NOT APPLE)
+  pkg_check_modules(PANGOCAIRO REQUIRED pangocairo)
+  pkg_check_modules(PANGOFT2 REQUIRED pangoft2)
+  pkg_check_modules(FONTCONFIG REQUIRED fontconfig)
+  pkg_check_modules(FREETYPE2 REQUIRED freetype2)
+endif()
 
 option(ENABLE_RENDERDOC "Build with renderdoc api" OFF)
 
@@ -68,11 +71,11 @@ target_compile_definitions(
 target_include_directories(
   ${PROJECT_NAME}_obj
   PUBLIC ../include common/utils/include
-  PRIVATE . common)
+  PRIVATE . common ${Vulkan_INCLUDE_DIRS})
 target_link_libraries(
   ${PROJECT_NAME}_obj
   PUBLIC wpUtils
-  PRIVATE ${InteralLib})
+  PRIVATE ${InteralLib} nlohmann_json)
 target_compile_options(
   ${PROJECT_NAME}_obj
   PRIVATE
@@ -95,10 +98,12 @@ target_include_directories(
   ${PROJECT_NAME}
   PUBLIC ../include common/utils/include
   PRIVATE . common)
-target_link_options(
-  ${PROJECT_NAME}
-  PRIVATE
-    -Wl,--exclude-libs=ALL)
+if(NOT APPLE)
+  target_link_options(
+    ${PROJECT_NAME}
+    PRIVATE
+      -Wl,--exclude-libs=ALL)
+endif()
 set_property(TARGET ${PROJECT_NAME} PROPERTY POSITION_INDEPENDENT_CODE ON)
 
 install(TARGETS ${PROJECT_NAME}

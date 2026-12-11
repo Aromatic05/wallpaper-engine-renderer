@@ -30,7 +30,7 @@ using namespace Eigen;
 namespace
 {
 constexpr float kDefaultMouseCoord = 0.5f;
-constexpr double kParallaxSettleRatio = std::log(100.0);
+const double kParallaxSettleRatio = std::log(100.0);
 constexpr std::array<uint32_t, 3> kAudioSpectrumResolutions { 16, 32, 64 };
 constexpr std::array<const char*, 3> kAudioSpectrumLeftUniforms {
     "g_AudioSpectrum16Left",

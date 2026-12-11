@@ -28,8 +28,22 @@ bool Load(InstanceDispatch& dld) noexcept {
 
 VkResult LoadLibrary(utils::DynamicLibrary& dlib, vvk::InstanceDispatch& dld) {
     using namespace utils;
+#if defined(__APPLE__)
+    const char* candidates[] = {
+        "libvulkan.1.dylib",
+        "libvulkan.dylib",
+        "/opt/homebrew/lib/libvulkan.1.dylib",
+        "libMoltenVK.dylib",
+        "/opt/homebrew/lib/libMoltenVK.dylib",
+    };
+    for (const char* name : candidates) {
+        dlib = DynamicLibrary(name);
+        if (dlib.IsOpen()) break;
+    }
+#else
     dlib = DynamicLibrary("libvulkan.so.1");
     if (! dlib.IsOpen()) dlib = DynamicLibrary("libvulkan.so");
+#endif
     if (! dlib.IsOpen()) return VK_ERROR_INITIALIZATION_FAILED;
 
     if (! dlib.GetSymbol("vkGetInstanceProcAddr", dld.vkGetInstanceProcAddr))
@@ -257,10 +271,20 @@ VkResult Free(VkDevice device, VkCommandPool pool, Span<VkCommandBuffer> allos,
 VkResult Instance::Create(Instance& inst, const VkApplicationInfo& app_info,
                           Span<const char*> layers, Span<const char*> extensions,
                           InstanceDispatch& dld) noexcept {
+    VkInstanceCreateFlags flags = 0;
+#ifdef VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME
+    for (uint32_t i = 0; i < extensions.size(); ++i) {
+        if (extensions.data()[i] != nullptr &&
+            std::strcmp(extensions.data()[i], VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME) == 0) {
+            flags |= VK_INSTANCE_CREATE_ENUMERATE_PORTABILITY_BIT_KHR;
+            break;
+        }
+    }
+#endif
     VkInstanceCreateInfo ci {
         .sType                   = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO,
         .pNext                   = nullptr,
-        .flags                   = 0,
+        .flags                   = flags,
         .pApplicationInfo        = &app_info,
         .enabledLayerCount       = layers.size(),
         .ppEnabledLayerNames     = layers.data(),

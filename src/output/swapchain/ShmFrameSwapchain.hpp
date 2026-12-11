@@ -5,7 +5,10 @@
 #include <array>
 #include <atomic>
 #include <cstdint>
+#include <cstdlib>
+#include <cstdio>
 #include <cstring>
+#include <fcntl.h>
 #include <sys/mman.h>
 #include <unistd.h>
 
@@ -41,7 +44,21 @@ public:
         const std::size_t shm_size = static_cast<std::size_t>(stride_bytes) * height;
         if (shm_size == 0) return false;
 
+#if defined(__linux__)
         const int memfd = ::memfd_create("we-shm-frame", 0);
+#else
+        static std::atomic<std::uint64_t> shm_seq { 0 };
+        char shm_name[32];
+        std::snprintf(shm_name,
+                      sizeof(shm_name),
+                      "/we-%u-%llu",
+                      static_cast<unsigned>(::getpid()) & 0xFFFFu,
+                      static_cast<unsigned long long>(shm_seq.fetch_add(1, std::memory_order_relaxed)));
+        const int memfd = ::shm_open(shm_name, O_RDWR | O_CREAT | O_EXCL, 0600);
+        if (memfd >= 0) {
+            ::shm_unlink(shm_name);
+        }
+#endif
         if (memfd < 0) return false;
         if (::ftruncate(memfd, static_cast<off_t>(shm_size)) != 0) {
             ::close(memfd);

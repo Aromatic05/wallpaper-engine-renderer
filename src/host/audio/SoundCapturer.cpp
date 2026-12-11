@@ -56,6 +56,13 @@ class SoundCapturer::impl {
 public:
     bool Init() {
         if (m_inited) return true;
+        if (m_init_failed) return false;
+
+#if defined(__APPLE__)
+        LOG_INFO("SoundCapturer: system audio loopback capture is not yet implemented on macOS");
+        m_init_failed = true;
+        return false;
+#endif
 
         constexpr ma_backend backends[] = {
             ma_backend_pulseaudio,
@@ -69,6 +76,7 @@ public:
                             &context_config,
                             &m_context) != MA_SUCCESS) {
             LOG_ERROR("SoundCapturer: failed to init miniaudio context");
+            m_init_failed = true;
             return false;
         }
         m_context_inited = true;
@@ -230,6 +238,7 @@ private:
     bool                                  m_context_inited { false };
     bool                                  m_device_inited { false };
     bool                                  m_inited { false };
+    bool                                  m_init_failed { false };
     std::array<float, dsp::kFftSize>      m_ring_left {};
     std::array<float, dsp::kFftSize>      m_ring_right {};
     std::size_t                           m_ring_head { 0 };

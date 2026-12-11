@@ -1,7 +1,26 @@
 #include "wallpaper/OutputTargetBinding.hpp"
 #include "wallpaper/TextureOutput.hpp"
 #include "wallpaper/swapchain/ExSwapchain.hpp"
+#if defined(__linux__)
 #include <drm/drm_fourcc.h>
+#else
+#ifndef fourcc_code
+#define fourcc_code(a, b, c, d) \
+    ((uint32_t)(a) | ((uint32_t)(b) << 8) | ((uint32_t)(c) << 16) | ((uint32_t)(d) << 24))
+#endif
+#ifndef DRM_FORMAT_ABGR8888
+#define DRM_FORMAT_ABGR8888 fourcc_code('A', 'B', '2', '4')
+#endif
+#ifndef DRM_FORMAT_ARGB8888
+#define DRM_FORMAT_ARGB8888 fourcc_code('A', 'R', '2', '4')
+#endif
+#ifndef DRM_FORMAT_XBGR8888
+#define DRM_FORMAT_XBGR8888 fourcc_code('X', 'B', '2', '4')
+#endif
+#ifndef DRM_FORMAT_XRGB8888
+#define DRM_FORMAT_XRGB8888 fourcc_code('X', 'R', '2', '4')
+#endif
+#endif
 
 #include <unistd.h>
 

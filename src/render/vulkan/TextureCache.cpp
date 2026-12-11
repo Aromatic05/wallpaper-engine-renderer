@@ -13,7 +13,32 @@
 #include "Parameters.hpp"
 #include "vvk/vulkan_wrapper.hpp"
 
+#if defined(__linux__)
 #include <drm/drm_fourcc.h>
+#else
+#ifndef fourcc_code
+#define fourcc_code(a, b, c, d) \
+    ((uint32_t)(a) | ((uint32_t)(b) << 8) | ((uint32_t)(c) << 16) | ((uint32_t)(d) << 24))
+#endif
+#ifndef DRM_FORMAT_ABGR8888
+#define DRM_FORMAT_ABGR8888 fourcc_code('A', 'B', '2', '4')
+#endif
+#ifndef DRM_FORMAT_ARGB8888
+#define DRM_FORMAT_ARGB8888 fourcc_code('A', 'R', '2', '4')
+#endif
+#ifndef DRM_FORMAT_XBGR8888
+#define DRM_FORMAT_XBGR8888 fourcc_code('X', 'B', '2', '4')
+#endif
+#ifndef DRM_FORMAT_XRGB8888
+#define DRM_FORMAT_XRGB8888 fourcc_code('X', 'R', '2', '4')
+#endif
+#ifndef DRM_FORMAT_MOD_INVALID
+#define DRM_FORMAT_MOD_INVALID ((1ULL << 56) - 1)
+#endif
+#ifndef DRM_FORMAT_MOD_LINEAR
+#define DRM_FORMAT_MOD_LINEAR 0ULL
+#endif
+#endif
 #include <algorithm>
 #include <array>
 #include <chrono>
@@ -368,10 +393,14 @@ std::optional<ExImageParameters> CreateExImage(uint32_t width, uint32_t height, 
     ExImageParameters image;
     do {
         const bool dmabuf_export = export_mode == ExternalFrameExportMode::DMA_BUF;
+        const bool export_external_fd =
+            export_mode == ExternalFrameExportMode::DMA_BUF ||
+            export_mode == ExternalFrameExportMode::OPAQUE_FD;
         const auto drm_fourcc = export_drm_fourcc != 0 ? export_drm_fourcc : kDefaultDmabufFourcc;
         const std::vector<std::uint64_t> usable_drm_modifiers(export_drm_modifiers.begin(),
                                                               export_drm_modifiers.end());
-        const bool                       use_modifier_tiling = ! usable_drm_modifiers.empty();
+        const bool                       use_modifier_tiling =
+            dmabuf_export && ! usable_drm_modifiers.empty();
 
         if (dmabuf_export && !use_modifier_tiling && tiling != VK_IMAGE_TILING_LINEAR) {
             LOG_ERROR("dma-buf export currently requires linear image tiling");
@@ -398,9 +427,11 @@ std::optional<ExImageParameters> CreateExImage(uint32_t width, uint32_t height, 
                                                  .handleTypes = handle_type };
         VkImageCreateInfo          info {
                      .sType       = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
-                     .pNext       = use_modifier_tiling
-                        ? static_cast<const void*>(&drm_modifier_info)
-                        : static_cast<const void*>(&ex_info),
+                     .pNext       = export_external_fd
+                        ? (use_modifier_tiling
+                               ? static_cast<const void*>(&drm_modifier_info)
+                               : static_cast<const void*>(&ex_info))
+                        : nullptr,
                      .imageType   = VK_IMAGE_TYPE_2D,
                      .format      = format,
                      .extent      = VkExtent3D { .width = width, .height = height, .depth = 1 },
@@ -418,14 +449,20 @@ std::optional<ExImageParameters> CreateExImage(uint32_t width, uint32_t height, 
         image.extent = info.extent;
         image.handle_type = dmabuf_export
             ? ExternalFrameHandleType::DMA_BUF
-            : ExternalFrameHandleType::OPAQUE_FD;
+            : (export_external_fd
+                   ? ExternalFrameHandleType::OPAQUE_FD
+                   : ExternalFrameHandleType::NONE);
 
         VVK_CHECK_ACT(break, device.CreateImage(info, image.handle));
 
         image.mem_reqs = device.GetImageMemoryRequirements(*image.handle);
 
         if (auto opt = AllocateMemory(
-                device, gpu, image.mem_reqs, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, &ex_mem_info);
+                device,
+                gpu,
+                image.mem_reqs,
+                VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,
+                export_external_fd ? &ex_mem_info : nullptr);
             opt.has_value()) {
             image.mem = std::move(opt.value());
         } else
@@ -451,7 +488,9 @@ std::optional<ExImageParameters> CreateExImage(uint32_t width, uint32_t height, 
             VVK_CHECK_ACT(break, device.CreateImageView(createinfo, image.view));
         }
         VVK_CHECK_ACT(break, device.CreateSampler(sampler_info, image.sampler));
-        VVK_CHECK_ACT(break, image.mem.GetMemoryFdKHR(handle_type, &image.fd));
+        if (export_external_fd) {
+            VVK_CHECK_ACT(break, image.mem.GetMemoryFdKHR(handle_type, &image.fd));
+        }
 
         if (dmabuf_export) {
             if (format != VK_FORMAT_R8G8B8A8_UNORM) {
