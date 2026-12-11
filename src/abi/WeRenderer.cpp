@@ -1,4 +1,12 @@
 #include "wallpaper/abi/WeRenderer.h"
+#if defined(__APPLE__)
+#ifndef VK_USE_PLATFORM_METAL_EXT
+#define VK_USE_PLATFORM_METAL_EXT 1
+#endif
+#include <vulkan/vulkan.h>
+#include <vulkan/vulkan_metal.h>
+#include <dlfcn.h>
+#endif
 #include "WeRendererOptions.hpp"
 #include "WeRendererConfig.hpp"
 #include "WeProjectSource.hpp"
@@ -59,6 +67,7 @@ struct WeSessionState {
     std::shared_ptr<wallpaper::OutputTargetBinding> binding;
     std::uint64_t frameSerial { 0 };
     wallpaper::DiagnosticsSnapshot abiDiagnostics;
+    void* metalLayer { nullptr };
 };
 
 we_session_t* as_handle(WeSessionState* state) {
@@ -358,7 +367,36 @@ int32_t we_session_set_render_config(we_session_t* session, const we_render_conf
     }
 
     state->renderInitInfo.enable_valid_layer = parsed_config->enable_valid_layer;
+#if defined(__APPLE__)
+    if (state->metalLayer != nullptr && state->sourceType == wallpaper::BackendType::WEScene) {
+        void* layer = state->metalLayer;
+        state->renderInitInfo.offscreen = false;
+        state->renderInitInfo.surface_info.instanceExts = {
+            VK_KHR_SURFACE_EXTENSION_NAME,
+            VK_EXT_METAL_SURFACE_EXTENSION_NAME,
+        };
+        state->renderInitInfo.surface_info.createSurfaceOp =
+            [layer](VkInstance instance, VkSurfaceKHR* out_surface) -> VkResult {
+            auto get_proc = reinterpret_cast<PFN_vkGetInstanceProcAddr>(
+                ::dlsym(RTLD_DEFAULT, "vkGetInstanceProcAddr"));
+            if (! get_proc) return VK_ERROR_EXTENSION_NOT_PRESENT;
+            auto create_metal = reinterpret_cast<PFN_vkCreateMetalSurfaceEXT>(
+                get_proc(instance, "vkCreateMetalSurfaceEXT"));
+            if (! create_metal) return VK_ERROR_EXTENSION_NOT_PRESENT;
+            VkMetalSurfaceCreateInfoEXT ci {};
+            ci.sType  = VK_STRUCTURE_TYPE_METAL_SURFACE_CREATE_INFO_EXT;
+            ci.pNext  = nullptr;
+            ci.flags  = 0;
+            ci.pLayer = layer;
+            return create_metal(instance, &ci, nullptr, out_surface);
+        };
+    } else {
+        state->renderInitInfo.offscreen = true;
+        state->renderInitInfo.surface_info = {};
+    }
+#else
     state->renderInitInfo.offscreen          = true;
+#endif
     state->renderInitInfo.allow_shm_fallback = parsed_config->allow_shm_fallback;
     state->renderInitInfo.export_mode = parsed_config->prefer_dmabuf
         ? wallpaper::ExternalFrameExportMode::DMA_BUF
@@ -380,6 +418,18 @@ int32_t we_session_set_render_config(we_session_t* session, const we_render_conf
     }
     state->binding = std::move(bindingResult.value());
     return 0;
+}
+
+int32_t we_session_set_metal_layer(we_session_t* session, void* ca_metal_layer) {
+    auto* state = as_state(session);
+    if (! state || ! state->session) return -1;
+#if defined(__APPLE__)
+    state->metalLayer = ca_metal_layer;
+    return 0;
+#else
+    (void)ca_metal_layer;
+    return static_cast<int32_t>(wallpaper::ResultCode::NotSupported) + 1;
+#endif
 }
 
 int32_t we_session_set_dmabuf_formats(we_session_t* session, const uint32_t* fourccs,
@@ -735,3 +785,9 @@ int32_t we_session_send_input_event(we_session_t* session, const we_input_event_
     return to_error(state->session->sendInput(input));
 }
 } // extern "C"
+#if defined(__APPLE__)
+#define VK_USE_PLATFORM_METAL_EXT 1
+#include <vulkan/vulkan.h>
+#include <vulkan/vulkan_metal.h>
+#include <dlfcn.h>
+#endif

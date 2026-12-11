@@ -649,7 +649,8 @@ private:
 
         const bool output_ready =
             first_bind ? m_render->init(*info) : m_render->reconfigureOutput(*info);
-        if (! output_ready || m_render->exSwapchain() == nullptr) {
+        const bool requires_ex_swapchain = info->offscreen;
+        if (! output_ready || (requires_ex_swapchain && m_render->exSwapchain() == nullptr)) {
             // Failed reconfiguration is transactional and keeps the previous swapchain alive.
             // Restore the old binding so callers can continue acquiring the prior output.
             if (! first_bind && previous && m_render->exSwapchain() != nullptr) {
