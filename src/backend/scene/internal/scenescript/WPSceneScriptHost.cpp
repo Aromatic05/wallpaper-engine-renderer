@@ -9560,8 +9560,11 @@ bool WPSceneScriptHost::RegisterPropertyBinding(WPSceneScriptRegistration regist
 }
 
 bool WPSceneScriptHost::RegisterPropertyScript(WPSceneScriptRegistration registration) {
-    if (! Ready() || registration.node == nullptr || ! registration.setting.hasScript())
+    if (! Ready() || ! registration.setting.hasScript() ||
+        (registration.node == nullptr &&
+         registration.target_kind != WPSceneScriptTargetKind::MaterialUniform)) {
         return false;
+    }
 
     auto instance           = std::make_unique<ScriptInstance>();
     instance->instance_id   = m_impl->next_instance_id++;
@@ -9581,8 +9584,9 @@ bool WPSceneScriptHost::RegisterPropertyScript(WPSceneScriptRegistration registr
 }
 
 bool WPSceneScriptHost::RegisterPropertyAnimation(WPSceneScriptRegistration registration) {
-    if (! Ready() || registration.node == nullptr || registration.animation == nullptr ||
-        ! registration.animation->valid()) {
+    if (! Ready() || registration.animation == nullptr || ! registration.animation->valid() ||
+        (registration.node == nullptr &&
+         registration.target_kind != WPSceneScriptTargetKind::MaterialUniform)) {
         return false;
     }
 

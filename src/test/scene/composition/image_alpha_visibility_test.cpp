@@ -13,6 +13,7 @@
 #include "host/audio/include/audio/SoundManager.h"
 #include "rendergraph/RenderGraph.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -240,6 +241,21 @@ Fixture ParseScene(const wallpaper::UserPropertyMap& properties) {
                                                           }
                                                       }
                                                   ]
+                                              },
+                                              {
+                                                  "id": 12,
+                                                  "file": "effects/transform.json",
+                                                  "visible": false,
+                                                  "passes": [
+                                                      {
+                                                          "constantshadervalues": {
+                                                              "speed": {
+                                                                  "value": 0.5,
+                                                                  "script": "'use strict';\nexport function update(value) { return value; }"
+                                                              }
+                                                          }
+                                                      }
+                                                  ]
                                               }
                                           ]
                                       },
@@ -366,6 +382,15 @@ int main() {
             "visible user property did not show deferred image");
     Require(!scene->deferredRuntimeImageLayerIds.contains(10),
             "shown image remained deferred");
+
+    const auto pruned_effect = std::ranges::find_if(scene->scriptRegistrations, [](const auto& registration) {
+        return registration.object_id == 10 && registration.target_id == 12 &&
+               registration.target_kind == wallpaper::WPSceneScriptTargetKind::MaterialUniform;
+    });
+    Require(pruned_effect != scene->scriptRegistrations.end(),
+            "pruned effect script was not registered");
+    Require(pruned_effect->node == nullptr,
+            "pruned effect script retained a node after the deferred layer was materialized");
 
     auto* direct_material = FindBaseMaterial(*scene, 10);
     effect_base = FindBaseMaterial(*scene, 20);

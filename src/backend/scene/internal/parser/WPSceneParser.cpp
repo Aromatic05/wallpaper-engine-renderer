@@ -2491,9 +2491,8 @@ int32_t MaterialUniformTargetId(int32_t effect_id, usize effect_index) {
 }
 
 void RegisterDeferredEffectConstantScripts(ParseContext& context,
-                                           const wpscene::WPImageObject& image,
-                                           SceneNode* logical_node) {
-    if (context.scene == nullptr || logical_node == nullptr) return;
+                                           const wpscene::WPImageObject& image) {
+    if (context.scene == nullptr) return;
 
     for (usize effect_index = 0; effect_index < image.effects.size(); effect_index++) {
         const auto& effect = image.effects[effect_index];
@@ -2513,7 +2512,6 @@ void RegisterDeferredEffectConstantScripts(ParseContext& context,
                     .object_id              = image.id,
                     .object_name            = image.name,
                     .property_name          = material_value_name,
-                    .node                   = logical_node,
                     .target_kind            = WPSceneScriptTargetKind::MaterialUniform,
                     .target_index           = static_cast<uint32_t>(material_index),
                     .target_id              = MaterialUniformTargetId(effect.id, effect_index),
@@ -2582,9 +2580,9 @@ void RegisterLogicalImageLayer(ParseContext& context, const wpscene::WPImageObje
         // until the visibility property first turns true, then rebuild the graph with real passes.
         // SceneScript module initialization is not a GPU resource, though. Effect-pass constant
         // scripts can publish helpers through `shared` that sibling layer scripts consume during
-        // the initial media dispatch. Register those scripts against the lightweight logical node
-        // now; materialization promotes the same registrations to concrete uniforms later.
-        RegisterDeferredEffectConstantScripts(context, wpimgobj, node.get());
+        // the initial media dispatch. Register those scripts without a material node until a
+        // concrete pass is built. Effects pruned during materialization stay unbound.
+        RegisterDeferredEffectConstantScripts(context, wpimgobj);
         context.scene->deferredRuntimeImageLayerIds.insert(wpimgobj.id);
     }
 
