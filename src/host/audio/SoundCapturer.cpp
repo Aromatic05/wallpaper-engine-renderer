@@ -1,6 +1,9 @@
 #include "SoundCapturer.hpp"
 #include "SoundSpectrumDsp.hpp"
 #include "miniaudio-wrapper.hpp"
+#if defined(__APPLE__)
+#include "MacAudioLoopback.hpp"
+#endif
 
 #include "utils/Logging.h"
 
@@ -17,6 +20,7 @@ namespace wallpaper::audio
 namespace
 {
 constexpr ma_uint32 kSpectrumBandCount   = static_cast<ma_uint32>(dsp::kSpectrumBands);
+#if ! defined(__APPLE__)
 constexpr ma_uint32 kCaptureChannelCount = 2;
 constexpr ma_uint32 kCaptureSampleRate   = 48000;
 
@@ -50,6 +54,7 @@ std::optional<ma_device_id> FindMonitorCaptureDevice(ma_context& context) {
     LOG_ERROR("SoundCapturer: no monitor capture device found");
     return std::nullopt;
 }
+#endif
 } // namespace
 
 class SoundCapturer::impl {
@@ -59,10 +64,18 @@ public:
         if (m_init_failed) return false;
 
 #if defined(__APPLE__)
-        LOG_INFO("SoundCapturer: system audio loopback capture is not yet implemented on macOS");
-        m_init_failed = true;
-        return false;
-#endif
+        m_mac_loopback = std::make_unique<MacAudioLoopback>();
+        if (! m_mac_loopback->Start([this](const float* samples, uint32_t frames,
+                                           uint32_t channels, uint32_t sample_rate) {
+                AnalyzeSpectrum(samples, frames, channels, sample_rate);
+            })) {
+            m_mac_loopback.reset();
+            m_init_failed = true;
+            return false;
+        }
+        m_inited = true;
+        return true;
+#else
 
         constexpr ma_backend backends[] = {
             ma_backend_pulseaudio,
@@ -112,6 +125,7 @@ public:
 
         m_inited = true;
         return true;
+#endif
     }
 
     ~impl() { UnInit(); }
@@ -219,6 +233,12 @@ private:
 
     void UnInit() {
         m_inited = false;
+#if defined(__APPLE__)
+        if (m_mac_loopback) {
+            m_mac_loopback->Stop();
+            m_mac_loopback.reset();
+        }
+#else
         if (m_device_inited) {
             ::miniaudio::StopDeviceBeforeUninit(&m_device);
             ma_device_uninit(&m_device);
@@ -229,14 +249,19 @@ private:
             m_context_inited = false;
         }
         m_has_capture_device_id = false;
+#endif
     }
 
+#if defined(__APPLE__)
+    std::unique_ptr<MacAudioLoopback>     m_mac_loopback;
+#else
     ma_context                            m_context {};
     ma_device                             m_device {};
     ma_device_id                          m_capture_device_id {};
     bool                                  m_has_capture_device_id { false };
     bool                                  m_context_inited { false };
     bool                                  m_device_inited { false };
+#endif
     bool                                  m_inited { false };
     bool                                  m_init_failed { false };
     std::array<float, dsp::kFftSize>      m_ring_left {};
