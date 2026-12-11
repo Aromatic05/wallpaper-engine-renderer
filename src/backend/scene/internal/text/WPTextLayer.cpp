@@ -2191,23 +2191,28 @@ bool GenerateTextLayoutImage(fs::VFS& vfs, wpscene::WPTextObject& object,
     const float raster_density   = ResolveTextRasterDensityFactor(object);
 
     double scene_geometry_scale          = ResolveBaseTextGeometryScale(authoring_scale);
+    double backing_scale                 = 1.0;
     double display_units_per_layout_unit = 1.0;
     double raster_scale                  = 1.0;
     double display_scale                 = 1.0;
     const auto refresh_text_scales       = [&]() {
-        display_units_per_layout_unit = 1.0 / scene_geometry_scale;
-        raster_scale = std::clamp(
-            std::max(1.0, render_scale * static_cast<double>(raster_density)) /
-                scene_geometry_scale,
-            1.0,
-            4.0);
-        display_scale = display_units_per_layout_unit / raster_scale;
+        backing_scale = std::max(std::max(1.0, render_scale), scene_geometry_scale);
+        raster_scale  = std::max(static_cast<double>(kMinTextVisualScaleFactor),
+                                 backing_scale * static_cast<double>(raster_density));
+        display_scale = scene_geometry_scale /
+                        std::max(raster_scale,
+                                 static_cast<double>(kMinTextVisualScaleFactor));
+        display_units_per_layout_unit = raster_scale * display_scale;
     };
     refresh_text_scales();
 
     const auto scale_display_metric_to_layout_pixels = [&](double value, int min_value) -> int {
-        if (! std::isfinite(value)) return min_value;
-        return std::max(min_value, static_cast<int>(std::lround(value * scene_geometry_scale)));
+        if (! std::isfinite(value) || value <= 0.0) return min_value;
+        return std::max(
+            min_value,
+            static_cast<int>(std::lround(
+                value / std::max(display_units_per_layout_unit,
+                                 static_cast<double>(kMinTextVisualScaleFactor)))));
     };
 
     std::array<int32_t, 4> padding {
