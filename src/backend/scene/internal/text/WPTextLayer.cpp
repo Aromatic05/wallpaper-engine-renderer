@@ -2223,8 +2223,9 @@ bool GenerateTextLayoutImage(fs::VFS& vfs, wpscene::WPTextObject& object,
     int padding_horizontal = TextPaddingHorizontal(padding);
     int padding_vertical   = TextPaddingVertical(padding);
 
-    const double font_pixel_size =
-        std::max(1.0, static_cast<double>(object.pointsize)) * (kBaseTextResolutionDpi / 72.0);
+    // Wallpaper Engine stores `pointsize` directly in authored canvas pixels (matching Pango's
+    // ApplyWallpaperEngineTextSize), so pass it directly to CoreText without a 96/72 DPI factor.
+    const double font_pixel_size = std::max(1.0, static_cast<double>(object.pointsize));
     CTFontRef ct_font = ResolveCoreTextFont(vfs, object.font, font_pixel_size);
     if (ct_font == nullptr) return false;
 
@@ -2488,7 +2489,9 @@ bool GenerateTextLayoutImage(fs::VFS& vfs, wpscene::WPTextObject& object,
     auto unpremul = std::unique_ptr<uint8_t[]>(
         new uint8_t[static_cast<size_t>(crop_w) * static_cast<size_t>(crop_h) * 4]);
     for (int y = 0; y < crop_h; ++y) {
-        const uint8_t* src_row = canvas.data() + static_cast<size_t>(crop_min_y + y) *
+        // Flip vertically from CoreGraphics bottom-up buffer orientation to match the renderer's
+        // text quad UV orientation (v=0 at top, v=1 at bottom).
+        const uint8_t* src_row = canvas.data() + static_cast<size_t>(crop_max_y - y) *
                                                      static_cast<size_t>(raster_width) * 4;
         uint8_t* dst_row =
             unpremul.get() + static_cast<size_t>(y) * static_cast<size_t>(crop_w) * 4;
@@ -2512,17 +2515,18 @@ bool GenerateTextLayoutImage(fs::VFS& vfs, wpscene::WPTextObject& object,
         static_cast<float>(static_cast<double>(crop_h) * display_scale),
     };
     const auto scene_alignment = ResolveTextLayerSceneAlignment(object);
+    const int  flipped_crop_min_y = std::max(0, (raster_height - 1) - crop_max_y);
     result.display_offset = ComputeCroppedDisplayOffset(
         scene_alignment,
         full_display_size,
         static_cast<float>(crop_min_x) * static_cast<float>(display_scale),
-        static_cast<float>(crop_min_y) * static_cast<float>(display_scale),
+        static_cast<float>(flipped_crop_min_y) * static_cast<float>(display_scale),
         cropped_display_size[0],
         cropped_display_size[1]);
     result.glyph_offset = ComputeCroppedContentCenter(
         full_display_size,
         static_cast<float>(crop_min_x) * static_cast<float>(display_scale),
-        static_cast<float>(crop_min_y) * static_cast<float>(display_scale),
+        static_cast<float>(flipped_crop_min_y) * static_cast<float>(display_scale),
         cropped_display_size[0],
         cropped_display_size[1]);
     result.glyph_display_size = cropped_display_size;
