@@ -6,9 +6,12 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
-find_package(PkgConfig REQUIRED)
+if(NOT WIN32)
+    find_package(PkgConfig REQUIRED)
+endif()
 find_package(Threads REQUIRED)
 include(ExternalProject)
+include(FetchContent)
 include(GNUInstallDirs)
 
 include(CTest)
@@ -25,13 +28,15 @@ if((DEFINED ENV{CEF_ROOT} AND EXISTS "$ENV{CEF_ROOT}/cmake/FindCEF.cmake")
    OR EXISTS "/usr/share/cmake/Modules/FindCEF.cmake")
     set(_default_build_weweb ON)
 endif()
-pkg_check_modules(WEVIDEO_GSTREAMER QUIET
-    gstreamer-1.0
-    gstreamer-app-1.0
-    gstreamer-allocators-1.0
-    gstreamer-video-1.0
-    gstreamer-va-1.0
-    libdrm)
+if(NOT WIN32)
+    pkg_check_modules(WEVIDEO_GSTREAMER QUIET
+        gstreamer-1.0
+        gstreamer-app-1.0
+        gstreamer-allocators-1.0
+        gstreamer-video-1.0
+        gstreamer-va-1.0
+        libdrm)
+endif()
 set(_default_build_wevideo OFF)
 if(WEVIDEO_GSTREAMER_FOUND)
     set(_default_build_wevideo ON)
@@ -46,7 +51,11 @@ set(HANABI_DXC_ROOT "" CACHE PATH "Path to Hanabi staged DirectXShaderCompiler S
 set(HANABI_DXC_SOURCE_DIR
     "${CMAKE_CURRENT_SOURCE_DIR}/third_party/DirectXShaderCompiler"
     CACHE PATH "Path to Hanabi vendored DirectXShaderCompiler checkout")
-set(HANABI_BUILD_VENDORED_DXC ON CACHE BOOL "Build the vendored DXC checkout for WE shaders")
+set(_default_build_vendored_dxc ON)
+if(WIN32)
+    set(_default_build_vendored_dxc OFF)
+endif()
+set(HANABI_BUILD_VENDORED_DXC ${_default_build_vendored_dxc} CACHE BOOL "Build the vendored DXC checkout for WE shaders")
 
 if(HANABI_BUILD_VENDORED_DXC AND EXISTS "${HANABI_DXC_SOURCE_DIR}/CMakeLists.txt")
     if(NOT HANABI_DXC_ROOT)
@@ -100,29 +109,68 @@ if(HANABI_BUILD_VENDORED_DXC AND EXISTS "${HANABI_DXC_SOURCE_DIR}/CMakeLists.txt
     set(HANABI_HAS_DXC ON CACHE BOOL "Hanabi staged DXC SDK is available" FORCE)
     message(STATUS "Hanabi vendored DXC SDK will be staged at: ${HANABI_DXC_ROOT}")
 elseif(HANABI_DXC_ROOT)
-    find_path(HANABI_DXC_INCLUDE_DIR
-        NAMES dxc/dxcapi.h
-        PATHS "${HANABI_DXC_ROOT}/include"
-        NO_DEFAULT_PATH)
-    find_library(HANABI_DXCOMPILER_LIBRARY
-        NAMES dxcompiler
-        PATHS "${HANABI_DXC_ROOT}/lib" "${HANABI_DXC_ROOT}/lib64"
-        NO_DEFAULT_PATH)
-    find_program(HANABI_DXC_EXECUTABLE
-        NAMES dxc
-        PATHS "${HANABI_DXC_ROOT}/bin"
-        NO_DEFAULT_PATH)
-
-    if(HANABI_DXC_INCLUDE_DIR AND HANABI_DXCOMPILER_LIBRARY)
-        add_library(Hanabi::DxCompiler SHARED IMPORTED GLOBAL)
-        set_target_properties(Hanabi::DxCompiler PROPERTIES
-            IMPORTED_LOCATION "${HANABI_DXCOMPILER_LIBRARY}"
-            INTERFACE_INCLUDE_DIRECTORIES "${HANABI_DXC_INCLUDE_DIR}")
-        set(HANABI_HAS_DXC ON CACHE BOOL "Hanabi staged DXC SDK is available" FORCE)
-        message(STATUS "Hanabi DXC SDK: ${HANABI_DXC_ROOT}")
+    if(WIN32)
+        set(_dxc_win_arch "x64")
+        if(CMAKE_GENERATOR_PLATFORM MATCHES "ARM64|arm64" OR
+           CMAKE_SYSTEM_PROCESSOR MATCHES "ARM64|arm64|aarch64")
+            set(_dxc_win_arch "arm64")
+        endif()
+        if(EXISTS "${HANABI_DXC_ROOT}/include/dxc/dxcapi.h")
+            set(HANABI_DXC_INCLUDE_DIR "${HANABI_DXC_ROOT}/include")
+        elseif(EXISTS "${HANABI_DXC_ROOT}/inc/dxcapi.h")
+            file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/dxc-inc/dxc")
+            file(GLOB _dxc_headers "${HANABI_DXC_ROOT}/inc/*.h")
+            file(COPY ${_dxc_headers} DESTINATION "${CMAKE_CURRENT_BINARY_DIR}/dxc-inc/dxc")
+            set(HANABI_DXC_INCLUDE_DIR "${CMAKE_CURRENT_BINARY_DIR}/dxc-inc")
+        endif()
+        find_library(HANABI_DXCOMPILER_IMPLIB
+            NAMES dxcompiler
+            PATHS "${HANABI_DXC_ROOT}/lib/${_dxc_win_arch}" "${HANABI_DXC_ROOT}/lib"
+            NO_DEFAULT_PATH)
+        find_file(HANABI_DXCOMPILER_DLL
+            NAMES dxcompiler.dll
+            PATHS "${HANABI_DXC_ROOT}/bin/${_dxc_win_arch}" "${HANABI_DXC_ROOT}/bin"
+            NO_DEFAULT_PATH)
+        if(HANABI_DXC_INCLUDE_DIR AND HANABI_DXCOMPILER_IMPLIB)
+            add_library(Hanabi::DxCompiler SHARED IMPORTED GLOBAL)
+            set_target_properties(Hanabi::DxCompiler PROPERTIES
+                IMPORTED_IMPLIB "${HANABI_DXCOMPILER_IMPLIB}"
+                INTERFACE_INCLUDE_DIRECTORIES "${HANABI_DXC_INCLUDE_DIR}")
+            if(HANABI_DXCOMPILER_DLL)
+                set_target_properties(Hanabi::DxCompiler PROPERTIES
+                    IMPORTED_LOCATION "${HANABI_DXCOMPILER_DLL}")
+            endif()
+            set(HANABI_HAS_DXC ON CACHE BOOL "Hanabi staged DXC SDK is available" FORCE)
+            message(STATUS "Hanabi Windows DXC SDK (${_dxc_win_arch}): ${HANABI_DXC_ROOT}")
+        else()
+            set(HANABI_HAS_DXC OFF CACHE BOOL "Hanabi staged DXC SDK is available" FORCE)
+            message(WARNING "HANABI_DXC_ROOT='${HANABI_DXC_ROOT}' missing dxcapi.h or dxcompiler.lib for ${_dxc_win_arch}")
+        endif()
     else()
-        set(HANABI_HAS_DXC OFF CACHE BOOL "Hanabi staged DXC SDK is available" FORCE)
-        message(WARNING "HANABI_DXC_ROOT was set to '${HANABI_DXC_ROOT}', but dxcapi.h or libdxcompiler was not found")
+        find_path(HANABI_DXC_INCLUDE_DIR
+            NAMES dxc/dxcapi.h
+            PATHS "${HANABI_DXC_ROOT}/include"
+            NO_DEFAULT_PATH)
+        find_library(HANABI_DXCOMPILER_LIBRARY
+            NAMES dxcompiler
+            PATHS "${HANABI_DXC_ROOT}/lib" "${HANABI_DXC_ROOT}/lib64"
+            NO_DEFAULT_PATH)
+        find_program(HANABI_DXC_EXECUTABLE
+            NAMES dxc
+            PATHS "${HANABI_DXC_ROOT}/bin"
+            NO_DEFAULT_PATH)
+
+        if(HANABI_DXC_INCLUDE_DIR AND HANABI_DXCOMPILER_LIBRARY)
+            add_library(Hanabi::DxCompiler SHARED IMPORTED GLOBAL)
+            set_target_properties(Hanabi::DxCompiler PROPERTIES
+                IMPORTED_LOCATION "${HANABI_DXCOMPILER_LIBRARY}"
+                INTERFACE_INCLUDE_DIRECTORIES "${HANABI_DXC_INCLUDE_DIR}")
+            set(HANABI_HAS_DXC ON CACHE BOOL "Hanabi staged DXC SDK is available" FORCE)
+            message(STATUS "Hanabi DXC SDK: ${HANABI_DXC_ROOT}")
+        else()
+            set(HANABI_HAS_DXC OFF CACHE BOOL "Hanabi staged DXC SDK is available" FORCE)
+            message(WARNING "HANABI_DXC_ROOT was set to '${HANABI_DXC_ROOT}', but dxcapi.h or libdxcompiler was not found")
+        endif()
     endif()
 else()
     find_path(HANABI_DXC_INCLUDE_DIR NAMES dxc/dxcapi.h)
@@ -159,7 +207,12 @@ if(WP_ENABLE_SCENESCRIPT_RUNTIME)
         ${WP_QUICKJS_DIR}/libregexp.c
         ${WP_QUICKJS_DIR}/libunicode.c
         ${WP_QUICKJS_DIR}/quickjs.c)
-    target_compile_definitions(wpquickjs PRIVATE QUICKJS_NG_BUILD _GNU_SOURCE)
+    if(MSVC)
+        target_compile_definitions(wpquickjs PRIVATE QUICKJS_NG_BUILD _CRT_SECURE_NO_WARNINGS WIN32_LEAN_AND_MEAN)
+        target_compile_options(wpquickjs PRIVATE /std:c11 /experimental:c11atomics)
+    else()
+        target_compile_definitions(wpquickjs PRIVATE QUICKJS_NG_BUILD _GNU_SOURCE)
+    endif()
     target_include_directories(wpquickjs PUBLIC ${WP_QUICKJS_DIR})
 
     find_library(M_LIBRARIES m)
@@ -357,7 +410,7 @@ if(BUILD_TESTING)
     add_subdirectory(src/test)
 endif()
 
-if(NOT APPLE)
+if(NOT APPLE AND NOT WIN32)
     add_subdirectory(standalone_view)
     add_subdirectory(standalone_layer_view)
 endif()

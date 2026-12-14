@@ -17,7 +17,9 @@
 #include "utils/Logging.h"
 #include "core/NoCopyMove.hpp"
 
+#if ! defined(_WIN32)
 #define MA_NO_WASAPI
+#endif
 #define MA_NO_DSOUND
 #define MA_NO_WINMM
 #if ! defined(__APPLE__)

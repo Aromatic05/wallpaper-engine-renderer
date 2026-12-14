@@ -183,6 +183,12 @@ WE_RENDERER_API int32_t we_session_set_render_config(we_session_t* session,
 // offscreen SHM readback. Pass NULL to clear and revert to offscreen mode.
 WE_RENDERER_API int32_t we_session_set_metal_layer(we_session_t* session,
                                                    void*         ca_metal_layer);
+// Optional Windows zero-copy presentation target: binds an HWND (and optional HINSTANCE)
+// so the scene backend presents directly via VK_KHR_win32_surface / VkSwapchainKHR instead
+// of offscreen readback. Pass NULL hwnd to clear and revert to offscreen mode.
+WE_RENDERER_API int32_t we_session_set_win32_window(we_session_t* session,
+                                                    void*         hwnd,
+                                                    void*         hinstance);
 // Declares the DMA-BUF format/modifier pairs accepted by the current output consumer.
 // `fourccs[i]` and `modifiers[i]` form one pair. The library copies both arrays before
 // returning. Passing count=0 clears the list and declares that the consumer accepts no

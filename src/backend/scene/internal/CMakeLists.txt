@@ -78,6 +78,13 @@ if(APPLE)
     "-framework CoreText"
     "-framework CoreGraphics"
     "-framework CoreFoundation")
+elseif(WIN32)
+  target_compile_definitions(${LIB_NAME} PRIVATE WP_TEXT_BACKEND_DWRITE=1)
+  target_link_libraries(${LIB_NAME} PRIVATE
+    dwrite
+    d2d1
+    windowscodecs
+    ole32)
 else()
   target_compile_definitions(${LIB_NAME} PRIVATE WP_TEXT_BACKEND_PANGO=1)
   target_link_libraries(${LIB_NAME} PRIVATE

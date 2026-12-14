@@ -17,6 +17,17 @@
 #include <SPIRV-Reflect/spirv_reflect.h>
 
 #if defined(HANABI_HAS_DXC)
+#if defined(_WIN32)
+#include <windows.h>
+#include <unknwn.h>
+#include <objbase.h>
+#include <wrl/client.h>
+template <typename T>
+struct CComPtr : Microsoft::WRL::ComPtr<T> {
+    using Microsoft::WRL::ComPtr<T>::ComPtr;
+    operator T*() const noexcept { return this->Get(); }
+};
+#endif
 #include <dxc/dxcapi.h>
 #endif
 

@@ -124,7 +124,7 @@ std::string logToTmpfileWithSha1(std::span<const char> in, const char* fmt, ...)
     std::va_list          args;
     std::string           name   = utils::genSha1(in);
     std::filesystem::path fspath = std::filesystem::temp_directory_path() / name;
-    std::string           path   = fspath.native();
+    std::string           path   = fspath.string();
     auto*                 file   = std::fopen(path.c_str(), "w+");
     {
         va_start(args, fmt);

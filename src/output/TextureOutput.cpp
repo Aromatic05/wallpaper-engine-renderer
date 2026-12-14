@@ -22,7 +22,11 @@
 #endif
 #endif
 
+#if defined(_WIN32)
+#include <io.h>
+#else
 #include <unistd.h>
+#endif
 
 
 namespace wallpaper
@@ -68,7 +72,11 @@ int OwnedFileDescriptor::release() {
 }
 
 void OwnedFileDescriptor::reset(int descriptor) {
+#if defined(_WIN32)
+    if (m_descriptor >= 0) ::_close(m_descriptor);
+#else
     if (m_descriptor >= 0) ::close(m_descriptor);
+#endif
     m_descriptor = descriptor;
 }
 
@@ -128,7 +136,11 @@ Result<TextureFrame> OutputTargetBinding::acquireTexture(std::uint32_t reusableB
             return Result<TextureFrame>::failure(ResultCode::InternalError,
                                                  "shared-memory texture frame is incomplete");
         }
+#if defined(_WIN32)
+        const int descriptor = ::_dup(handle->fd);
+#else
         const int descriptor = ::dup(handle->fd);
+#endif
         if (descriptor < 0) {
             return Result<TextureFrame>::failure(ResultCode::InternalError,
                                                  "failed to duplicate shared-memory texture descriptor");
@@ -165,7 +177,11 @@ Result<TextureFrame> OutputTargetBinding::acquireTexture(std::uint32_t reusableB
                                                      "DMA-BUF texture plane is incomplete");
             }
             if (! frame.descriptorsOmitted) {
+#if defined(_WIN32)
+                const int descriptor = ::_dup(handle->planes[index].fd);
+#else
                 const int descriptor = ::dup(handle->planes[index].fd);
+#endif
                 if (descriptor < 0) {
                     return Result<TextureFrame>::failure(ResultCode::InternalError,
                                                          "failed to duplicate DMA-BUF texture descriptor");

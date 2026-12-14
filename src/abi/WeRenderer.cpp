@@ -6,6 +6,17 @@
 #include <vulkan/vulkan.h>
 #include <vulkan/vulkan_metal.h>
 #include <dlfcn.h>
+#elif defined(_WIN32)
+#ifndef VK_USE_PLATFORM_WIN32_KHR
+#define VK_USE_PLATFORM_WIN32_KHR 1
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#include <io.h>
+#include <vulkan/vulkan.h>
+#include <vulkan/vulkan_win32.h>
 #endif
 #include "WeRendererOptions.hpp"
 #include "WeRendererConfig.hpp"
@@ -32,7 +43,9 @@
 #include <limits>
 #include <memory>
 #include <new>
+#if !defined(_WIN32)
 #include <unistd.h>
+#endif
 #include <string>
 #include <utility>
 #include <vector>
@@ -68,6 +81,8 @@ struct WeSessionState {
     std::uint64_t frameSerial { 0 };
     wallpaper::DiagnosticsSnapshot abiDiagnostics;
     void* metalLayer { nullptr };
+    void* win32Hwnd { nullptr };
+    void* win32Hinstance { nullptr };
 };
 
 we_session_t* as_handle(WeSessionState* state) {
@@ -394,6 +409,40 @@ int32_t we_session_set_render_config(we_session_t* session, const we_render_conf
         state->renderInitInfo.offscreen = true;
         state->renderInitInfo.surface_info = {};
     }
+#elif defined(_WIN32)
+    if (state->win32Hwnd != nullptr && state->sourceType == wallpaper::BackendType::WEScene) {
+        HWND      hwnd  = static_cast<HWND>(state->win32Hwnd);
+        HINSTANCE hinst = state->win32Hinstance != nullptr
+            ? static_cast<HINSTANCE>(state->win32Hinstance)
+            : ::GetModuleHandleW(nullptr);
+        state->renderInitInfo.offscreen = false;
+        state->renderInitInfo.surface_info.instanceExts = {
+            VK_KHR_SURFACE_EXTENSION_NAME,
+            VK_KHR_WIN32_SURFACE_EXTENSION_NAME,
+        };
+        state->renderInitInfo.surface_info.createSurfaceOp =
+            [hwnd, hinst](VkInstance instance, VkSurfaceKHR* out_surface) -> VkResult {
+            HMODULE vk_mod = ::GetModuleHandleA("vulkan-1.dll");
+            if (! vk_mod) vk_mod = ::LoadLibraryA("vulkan-1.dll");
+            if (! vk_mod) return VK_ERROR_EXTENSION_NOT_PRESENT;
+            auto get_proc = reinterpret_cast<PFN_vkGetInstanceProcAddr>(
+                ::GetProcAddress(vk_mod, "vkGetInstanceProcAddr"));
+            if (! get_proc) return VK_ERROR_EXTENSION_NOT_PRESENT;
+            auto create_win32 = reinterpret_cast<PFN_vkCreateWin32SurfaceKHR>(
+                get_proc(instance, "vkCreateWin32SurfaceKHR"));
+            if (! create_win32) return VK_ERROR_EXTENSION_NOT_PRESENT;
+            VkWin32SurfaceCreateInfoKHR ci {};
+            ci.sType     = VK_STRUCTURE_TYPE_WIN32_SURFACE_CREATE_INFO_KHR;
+            ci.pNext     = nullptr;
+            ci.flags     = 0;
+            ci.hinstance = hinst;
+            ci.hwnd      = hwnd;
+            return create_win32(instance, &ci, nullptr, out_surface);
+        };
+    } else {
+        state->renderInitInfo.offscreen = true;
+        state->renderInitInfo.surface_info = {};
+    }
 #else
     state->renderInitInfo.offscreen          = true;
 #endif
@@ -428,6 +477,20 @@ int32_t we_session_set_metal_layer(we_session_t* session, void* ca_metal_layer) 
     return 0;
 #else
     (void)ca_metal_layer;
+    return static_cast<int32_t>(wallpaper::ResultCode::NotSupported) + 1;
+#endif
+}
+
+int32_t we_session_set_win32_window(we_session_t* session, void* hwnd, void* hinstance) {
+    auto* state = as_state(session);
+    if (! state || ! state->session) return -1;
+#if defined(_WIN32)
+    state->win32Hwnd      = hwnd;
+    state->win32Hinstance = hinstance;
+    return 0;
+#else
+    (void)hwnd;
+    (void)hinstance;
     return static_cast<int32_t>(wallpaper::ResultCode::NotSupported) + 1;
 #endif
 }
@@ -726,14 +789,22 @@ void we_frame_release(we_frame_v1* frame) {
     if ((frame->flags & WE_FRAME_FLAG_FDS_OMITTED) != 0) return;
     if (frame->kind == WE_FRAME_KIND_SHM) {
         if (frame->planes[0].fd >= 0) {
+#if defined(_WIN32)
+            ::_close(frame->planes[0].fd);
+#else
             ::close(frame->planes[0].fd);
+#endif
             frame->planes[0].fd = -1;
         }
         return;
     }
     for (uint32_t i = 0; i < frame->n_planes && i < 4; ++i) {
         if (frame->planes[i].fd >= 0) {
+#if defined(_WIN32)
+            ::_close(frame->planes[i].fd);
+#else
             ::close(frame->planes[i].fd);
+#endif
             frame->planes[i].fd = -1;
         }
     }

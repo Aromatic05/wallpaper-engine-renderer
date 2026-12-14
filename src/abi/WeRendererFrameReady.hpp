@@ -2,18 +2,34 @@
 
 #include <cerrno>
 #include <cstdint>
-#if defined(__linux__)
+#if defined(_WIN32)
+#include <atomic>
+#elif defined(__linux__)
 #include <sys/eventfd.h>
+#include <unistd.h>
 #else
 #include <fcntl.h>
-#endif
 #include <unistd.h>
+#endif
 
 namespace wallpaper
 {
 class RendererFrameReadySignal {
 public:
-#if defined(__linux__)
+#if defined(_WIN32)
+    RendererFrameReadySignal() = default;
+    ~RendererFrameReadySignal() = default;
+    RendererFrameReadySignal(const RendererFrameReadySignal&) = delete;
+    RendererFrameReadySignal& operator=(const RendererFrameReadySignal&) = delete;
+
+    bool valid() const noexcept { return true; }
+    int  descriptor() const noexcept { return -1; }
+    void notify() const noexcept { m_ready.store(true, std::memory_order_release); }
+    void consume() const noexcept { m_ready.store(false, std::memory_order_release); }
+
+private:
+    mutable std::atomic<bool> m_ready { false };
+#elif defined(__linux__)
     RendererFrameReadySignal()
         : m_descriptor(::eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK)) {}
 

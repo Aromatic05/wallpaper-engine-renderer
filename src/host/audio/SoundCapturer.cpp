@@ -20,7 +20,7 @@ namespace wallpaper::audio
 namespace
 {
 constexpr ma_uint32 kSpectrumBandCount   = static_cast<ma_uint32>(dsp::kSpectrumBands);
-#if ! defined(__APPLE__)
+#if ! defined(__APPLE__) && ! defined(_WIN32)
 constexpr ma_uint32 kCaptureChannelCount = 2;
 constexpr ma_uint32 kCaptureSampleRate   = 48000;
 
@@ -55,6 +55,10 @@ std::optional<ma_device_id> FindMonitorCaptureDevice(ma_context& context) {
     return std::nullopt;
 }
 #endif
+#if defined(_WIN32)
+constexpr ma_uint32 kCaptureChannelCount = 2;
+constexpr ma_uint32 kCaptureSampleRate   = 48000;
+#endif
 } // namespace
 
 class SoundCapturer::impl {
@@ -71,6 +75,42 @@ public:
             })) {
             m_mac_loopback.reset();
             m_init_failed = true;
+            return false;
+        }
+        m_inited = true;
+        return true;
+#elif defined(_WIN32)
+        constexpr ma_backend backends[] = {
+            ma_backend_wasapi,
+        };
+        ma_context_config context_config = ma_context_config_init();
+        if (ma_context_init(backends,
+                            static_cast<ma_uint32>(std::size(backends)),
+                            &context_config,
+                            &m_context) != MA_SUCCESS) {
+            LOG_ERROR("SoundCapturer: failed to init WASAPI miniaudio context");
+            m_init_failed = true;
+            return false;
+        }
+        m_context_inited = true;
+
+        ma_device_config config = ma_device_config_init(ma_device_type_loopback);
+        config.capture.format   = ma_format_f32;
+        config.capture.channels = kCaptureChannelCount;
+        config.sampleRate       = kCaptureSampleRate;
+        config.dataCallback     = DataCallback;
+        config.pUserData        = this;
+
+        if (ma_device_init(&m_context, &config, &m_device) != MA_SUCCESS) {
+            LOG_ERROR("SoundCapturer: failed to init WASAPI loopback device");
+            UnInit();
+            return false;
+        }
+        m_device_inited = true;
+
+        if (ma_device_start(&m_device) != MA_SUCCESS) {
+            LOG_ERROR("SoundCapturer: failed to start WASAPI loopback device");
+            UnInit();
             return false;
         }
         m_inited = true;

@@ -39,5 +39,9 @@ target_include_directories(${LIB_NAME}
     ../../backend/scene/internal/scene/include/scene
     ../../backend/scene/internal/particle/include
     ../../backend/scene/internal/particle/include/particle)
-target_compile_options(${LIB_NAME} PRIVATE ${warn_opts} -Wno-missing-field-initializers)
+if(MSVC)
+  target_compile_options(${LIB_NAME} PRIVATE ${warn_opts})
+else()
+  target_compile_options(${LIB_NAME} PRIVATE ${warn_opts} -Wno-missing-field-initializers)
+endif()
 set_property(TARGET ${LIB_NAME} PROPERTY POSITION_INDEPENDENT_CODE ON)

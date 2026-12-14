@@ -30,6 +30,15 @@
 #include <CoreFoundation/CoreFoundation.h>
 #include <CoreGraphics/CoreGraphics.h>
 #include <CoreText/CoreText.h>
+#elif defined(WP_TEXT_BACKEND_DWRITE)
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#include <d2d1.h>
+#include <dwrite.h>
+#include <wincodec.h>
+#include <wrl/client.h>
 #endif
 
 #include "fs/VFS.h"
@@ -2550,6 +2559,271 @@ bool GenerateTextLayoutImage(fs::VFS& vfs, wpscene::WPTextObject& object,
         .atlas_rect  = { 0.0f, 0.0f, static_cast<float>(crop_w), static_cast<float>(crop_h) },
     });
 
+    *out_image = std::move(result);
+    return true;
+}
+#elif defined(WP_TEXT_BACKEND_DWRITE)
+std::wstring Utf8ToWide(std::string_view utf8) {
+    if (utf8.empty()) return {};
+    const int len = ::MultiByteToWideChar(
+        CP_UTF8, 0, utf8.data(), static_cast<int>(utf8.size()), nullptr, 0);
+    if (len <= 0) return {};
+    std::wstring out(static_cast<size_t>(len), L'\0');
+    ::MultiByteToWideChar(
+        CP_UTF8, 0, utf8.data(), static_cast<int>(utf8.size()), out.data(), len);
+    return out;
+}
+
+std::wstring ResolveDWriteFontFamily(const std::string& font_spec) {
+    if (font_spec.empty()) return L"Segoe UI";
+    std::string       family = NormalizeSystemFontAlias(font_spec);
+    const std::string lower  = LowercaseAscii(family);
+    if (lower == "sans" || lower == "sans-serif" || lower == "default" || lower == "segoe ui")
+        return L"Segoe UI";
+    if (lower == "monospace" || lower == "consolas") return L"Consolas";
+    if (lower == "courier new") return L"Courier New";
+    if (lower == "arial") return L"Arial";
+    if (lower == "times new roman") return L"Times New Roman";
+    // Strip embedded font asset path suffixes if any; fall back to Segoe UI if unresolved.
+    if (IsSupportedFontAssetPath(family)) return L"Segoe UI";
+    std::wstring wide = Utf8ToWide(family);
+    return wide.empty() ? L"Segoe UI" : wide;
+}
+
+bool GenerateTextLayoutImage(fs::VFS& /*vfs*/, wpscene::WPTextObject& object,
+                             const std::string& texture_key, double render_scale,
+                             double authoring_scale,
+                             TextRasterLayoutResult* out_image, std::string* /*out_error*/) {
+    using Microsoft::WRL::ComPtr;
+    if (out_image == nullptr) return false;
+
+    const HRESULT co_hr = ::CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    const bool    co_uninit = SUCCEEDED(co_hr);
+    struct CoGuard {
+        bool active;
+        ~CoGuard() {
+            if (active) ::CoUninitialize();
+        }
+    } co_guard { co_uninit };
+
+    ComPtr<IDWriteFactory> dwrite;
+    if (FAILED(::DWriteCreateFactory(
+            DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory),
+            reinterpret_cast<IUnknown**>(dwrite.GetAddressOf())))) {
+        return false;
+    }
+    ComPtr<ID2D1Factory> d2d;
+    if (FAILED(::D2D1CreateFactory(D2D1_FACTORY_TYPE_MULTI_THREADED, d2d.GetAddressOf()))) {
+        return false;
+    }
+    ComPtr<IWICImagingFactory> wic;
+    if (FAILED(::CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER,
+                                  IID_PPV_ARGS(wic.GetAddressOf())))) {
+        return false;
+    }
+
+    const auto  authored_padding = ResolveTextLayoutPadding(object);
+    const float raster_density   = ResolveTextRasterDensityFactor(object);
+    const double scene_geometry_scale = ResolveBaseTextGeometryScale(authoring_scale);
+    const double backing_scale        = std::max(std::max(1.0, render_scale), scene_geometry_scale);
+    double raster_scale = std::max(static_cast<double>(kMinTextVisualScaleFactor),
+                                   backing_scale * static_cast<double>(raster_density));
+    double display_scale =
+        scene_geometry_scale / std::max(raster_scale, static_cast<double>(kMinTextVisualScaleFactor));
+    const double display_units_per_layout_unit = raster_scale * display_scale;
+
+    const auto scale_metric = [&](double value, int min_value) -> int {
+        if (! std::isfinite(value) || value <= 0.0) return min_value;
+        return std::max(min_value,
+                        static_cast<int>(std::lround(
+                            value / std::max(display_units_per_layout_unit,
+                                             static_cast<double>(kMinTextVisualScaleFactor)))));
+    };
+
+    const std::array<int32_t, 4> padding {
+        scale_metric(static_cast<double>(authored_padding[0]), authored_padding[0] > 0 ? 1 : 0),
+        scale_metric(static_cast<double>(authored_padding[1]), authored_padding[1] > 0 ? 1 : 0),
+        scale_metric(static_cast<double>(authored_padding[2]), authored_padding[2] > 0 ? 1 : 0),
+        scale_metric(static_cast<double>(authored_padding[3]), authored_padding[3] > 0 ? 1 : 0),
+    };
+    const int padding_horizontal = TextPaddingHorizontal(padding);
+    const int padding_vertical   = TextPaddingVertical(padding);
+
+    const float        font_px = static_cast<float>(std::max(1.0, static_cast<double>(object.pointsize)));
+    const std::wstring family  = ResolveDWriteFontFamily(object.font);
+
+    ComPtr<IDWriteTextFormat> format;
+    if (FAILED(dwrite->CreateTextFormat(family.c_str(), nullptr, DWRITE_FONT_WEIGHT_REGULAR,
+                                        DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL,
+                                        font_px, L"", format.GetAddressOf()))) {
+        return false;
+    }
+
+    DWRITE_TEXT_ALIGNMENT h_align = DWRITE_TEXT_ALIGNMENT_CENTER;
+    if (object.horizontalalign == "left") h_align = DWRITE_TEXT_ALIGNMENT_LEADING;
+    else if (object.horizontalalign == "right") h_align = DWRITE_TEXT_ALIGNMENT_TRAILING;
+    format->SetTextAlignment(h_align);
+
+    DWRITE_PARAGRAPH_ALIGNMENT v_align = DWRITE_PARAGRAPH_ALIGNMENT_CENTER;
+    if (object.verticalalign == "top") v_align = DWRITE_PARAGRAPH_ALIGNMENT_NEAR;
+    else if (object.verticalalign == "bottom") v_align = DWRITE_PARAGRAPH_ALIGNMENT_FAR;
+    format->SetParagraphAlignment(v_align);
+    format->SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP);
+
+    const std::wstring text = Utf8ToWide(object.text);
+    const int target_w = std::max(1, scale_metric(static_cast<double>(object.size[0]), 1));
+    const int target_h = std::max(1, scale_metric(static_cast<double>(object.size[1]), 1));
+    const float inner_w = static_cast<float>(std::max(1, target_w - padding_horizontal));
+    const float inner_h = static_cast<float>(std::max(1, target_h - padding_vertical));
+
+    ComPtr<IDWriteTextLayout> layout;
+    if (FAILED(dwrite->CreateTextLayout(text.c_str(), static_cast<UINT32>(text.size()),
+                                        format.Get(), inner_w, inner_h, layout.GetAddressOf()))) {
+        return false;
+    }
+
+    DWRITE_TEXT_METRICS metrics {};
+    layout->GetMetrics(&metrics);
+    const int width  = std::max(target_w, static_cast<int>(std::ceil(metrics.widthIncludingTrailingWhitespace)) + padding_horizontal);
+    const int height = std::max(target_h, static_cast<int>(std::ceil(metrics.height)) + padding_vertical);
+
+    int raster_width  = std::max(1, static_cast<int>(std::lround(static_cast<double>(width) * raster_scale)));
+    int raster_height = std::max(1, static_cast<int>(std::lround(static_cast<double>(height) * raster_scale)));
+    constexpr int kMaxDim = 4096;
+    if (raster_width > kMaxDim || raster_height > kMaxDim) {
+        const double shrink = std::min(static_cast<double>(kMaxDim) / raster_width,
+                                       static_cast<double>(kMaxDim) / raster_height);
+        raster_scale *= shrink;
+        display_scale = scene_geometry_scale / std::max(raster_scale, static_cast<double>(kMinTextVisualScaleFactor));
+        raster_width  = std::max(1, static_cast<int>(std::lround(static_cast<double>(width) * raster_scale)));
+        raster_height = std::max(1, static_cast<int>(std::lround(static_cast<double>(height) * raster_scale)));
+    }
+
+    const std::array<float, 2> full_display_size {
+        static_cast<float>(static_cast<double>(width) * display_units_per_layout_unit),
+        static_cast<float>(static_cast<double>(height) * display_units_per_layout_unit),
+    };
+
+    ComPtr<IWICBitmap> wic_bitmap;
+    if (FAILED(wic->CreateBitmap(static_cast<UINT>(raster_width), static_cast<UINT>(raster_height),
+                                 GUID_WICPixelFormat32bppPBGRA, WICBitmapCacheOnDemand,
+                                 wic_bitmap.GetAddressOf()))) {
+        return false;
+    }
+
+    D2D1_RENDER_TARGET_PROPERTIES rt_props = D2D1::RenderTargetProperties(
+        D2D1_RENDER_TARGET_TYPE_SOFTWARE,
+        D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED),
+        96.0f, 96.0f);
+    ComPtr<ID2D1RenderTarget> rt;
+    if (FAILED(d2d->CreateWicBitmapRenderTarget(wic_bitmap.Get(), rt_props, rt.GetAddressOf()))) {
+        return false;
+    }
+
+    ComPtr<ID2D1SolidColorBrush> brush;
+    if (FAILED(rt->CreateSolidColorBrush(D2D1::ColorF(1.0f, 1.0f, 1.0f, 1.0f), brush.GetAddressOf()))) {
+        return false;
+    }
+
+    rt->BeginDraw();
+    rt->Clear(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.0f));
+    rt->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+    rt->SetTransform(D2D1::Matrix3x2F::Scale(static_cast<float>(raster_scale), static_cast<float>(raster_scale)));
+    if (! text.empty()) {
+        rt->DrawTextLayout(
+            D2D1::Point2F(static_cast<float>(padding[3]), static_cast<float>(padding[0])),
+            layout.Get(), brush.Get(), D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT);
+    }
+    if (FAILED(rt->EndDraw())) return false;
+
+    std::vector<uint8_t> canvas(static_cast<size_t>(raster_width) * static_cast<size_t>(raster_height) * 4, 0);
+    WICRect lock_rect { 0, 0, raster_width, raster_height };
+    if (FAILED(wic_bitmap->CopyPixels(&lock_rect, static_cast<UINT>(raster_width * 4),
+                                      static_cast<UINT>(canvas.size()), canvas.data()))) {
+        return false;
+    }
+
+    int min_x = raster_width, min_y = raster_height, max_x = -1, max_y = -1;
+    for (int y = 0; y < raster_height; ++y) {
+        const uint8_t* row = canvas.data() + static_cast<size_t>(y) * static_cast<size_t>(raster_width) * 4;
+        for (int x = 0; x < raster_width; ++x) {
+            if (row[x * 4 + 3] != 0) {
+                min_x = std::min(min_x, x);
+                min_y = std::min(min_y, y);
+                max_x = std::max(max_x, x);
+                max_y = std::max(max_y, y);
+            }
+        }
+    }
+
+    TextRasterLayoutResult result;
+    result.logical_size        = full_display_size;
+    result.logical_source_size = { static_cast<float>(raster_width), static_cast<float>(raster_height) };
+    if (max_x < min_x || max_y < min_y) {
+        auto placeholder = CreateSceneScriptSolidImage(texture_key + "__glyph_page_0", { 0, 0, 0, 0 });
+        result.glyph_display_size = { 1.0f, 1.0f };
+        result.glyph_source_size  = { 1.0f, 1.0f };
+        result.glyph_pages.push_back(TextRasterLayoutResult::GlyphPage {
+            .image = placeholder, .source_size = { 1.0f, 1.0f },
+        });
+        *out_image = std::move(result);
+        return true;
+    }
+
+    const int gutter     = 1;
+    const int crop_min_x = std::max(0, min_x - gutter);
+    const int crop_min_y = std::max(0, min_y - gutter);
+    const int crop_max_x = std::min(raster_width - 1, max_x + gutter);
+    const int crop_max_y = std::min(raster_height - 1, max_y + gutter);
+    const int crop_w     = std::max(1, crop_max_x - crop_min_x + 1);
+    const int crop_h     = std::max(1, crop_max_y - crop_min_y + 1);
+
+    // Convert PBGRA -> straight RGBA
+    auto unpremul = std::unique_ptr<uint8_t[]>(new uint8_t[static_cast<size_t>(crop_w) * static_cast<size_t>(crop_h) * 4]);
+    for (int y = 0; y < crop_h; ++y) {
+        const uint8_t* src_row = canvas.data() + static_cast<size_t>(crop_min_y + y) * static_cast<size_t>(raster_width) * 4;
+        uint8_t*       dst_row = unpremul.get() + static_cast<size_t>(y) * static_cast<size_t>(crop_w) * 4;
+        for (int x = 0; x < crop_w; ++x) {
+            const uint8_t* s = src_row + (crop_min_x + x) * 4;
+            uint8_t*       d = dst_row + x * 4;
+            const uint8_t  a = s[3];
+            if (a == 0) {
+                d[0] = d[1] = d[2] = d[3] = 0;
+            } else {
+                d[0] = static_cast<uint8_t>(std::min(255, (static_cast<int>(s[2]) * 255) / a));
+                d[1] = static_cast<uint8_t>(std::min(255, (static_cast<int>(s[1]) * 255) / a));
+                d[2] = static_cast<uint8_t>(std::min(255, (static_cast<int>(s[0]) * 255) / a));
+                d[3] = a;
+            }
+        }
+    }
+
+    const std::array<float, 2> cropped_display_size {
+        static_cast<float>(static_cast<double>(crop_w) * display_scale),
+        static_cast<float>(static_cast<double>(crop_h) * display_scale),
+    };
+    const auto scene_alignment = ResolveTextLayerSceneAlignment(object);
+    result.display_offset = ComputeCroppedDisplayOffset(
+        scene_alignment, full_display_size,
+        static_cast<float>(crop_min_x) * static_cast<float>(display_scale),
+        static_cast<float>(crop_min_y) * static_cast<float>(display_scale),
+        cropped_display_size[0], cropped_display_size[1]);
+    result.glyph_offset = ComputeCroppedContentCenter(
+        full_display_size,
+        static_cast<float>(crop_min_x) * static_cast<float>(display_scale),
+        static_cast<float>(crop_min_y) * static_cast<float>(display_scale),
+        cropped_display_size[0], cropped_display_size[1]);
+    result.glyph_display_size = cropped_display_size;
+    result.glyph_source_size  = { static_cast<float>(crop_w), static_cast<float>(crop_h) };
+    result.glyph_pages.push_back(TextRasterLayoutResult::GlyphPage {
+        .image = BuildImageFromRgbaPixels(texture_key + "__glyph_page_0", crop_w, crop_h, std::move(unpremul)),
+        .source_size = { static_cast<float>(crop_w), static_cast<float>(crop_h) },
+    });
+    result.glyph_quads.push_back(TextRasterLayoutResult::GlyphQuad {
+        .page_index  = 0,
+        .source_rect = { 0.0f, 0.0f, static_cast<float>(crop_w), static_cast<float>(crop_h) },
+        .atlas_rect  = { 0.0f, 0.0f, static_cast<float>(crop_w), static_cast<float>(crop_h) },
+    });
     *out_image = std::move(result);
     return true;
 }

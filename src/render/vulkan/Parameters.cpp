@@ -3,7 +3,11 @@
 #include <array>
 #include <cerrno>
 #include <cstring>
+#if defined(_WIN32)
+#include <io.h>
+#else
 #include <unistd.h>
+#endif
 #include <utility>
 
 namespace wallpaper
@@ -19,7 +23,11 @@ namespace
 void CloseExternalFd(int fd) {
     if (fd < 0) return;
 
+#if defined(_WIN32)
+    if (::_close(fd) == 0) {
+#else
     if (::close(fd) == 0) {
+#endif
         LOG_INFO("ExImageParameters: closed external fd=%d", fd);
         return;
     }

@@ -8,9 +8,13 @@
 #include <cstdlib>
 #include <cstdio>
 #include <cstring>
+#if defined(_WIN32)
+#include <io.h>
+#else
 #include <fcntl.h>
 #include <sys/mman.h>
 #include <unistd.h>
+#endif
 
 namespace wallpaper
 {
@@ -33,6 +37,14 @@ public:
                       std::uint32_t height,
                       std::uint32_t stride_bytes,
                       bool          premultiplied = false) {
+#if defined(_WIN32)
+        (void)buffer;
+        (void)width;
+        (void)height;
+        (void)stride_bytes;
+        (void)premultiplied;
+        return false;
+#else
         if (! buffer || width == 0 || height == 0 || stride_bytes < width * 4u) {
             return false;
         }
@@ -85,6 +97,7 @@ public:
         m_height = height;
         renderFrame();
         return true;
+#endif
     }
 
     std::uint32_t width() const override { return m_width; }
@@ -99,14 +112,22 @@ private:
     static void resetHandle(ExHandle& handle) {
         for (auto& plane : handle.planes) {
             if (plane.fd >= 0) {
+#if defined(_WIN32)
+                ::_close(plane.fd);
+#else
                 ::close(plane.fd);
+#endif
                 plane.fd = -1;
             }
             plane.offset = 0;
             plane.stride = 0;
         }
         if (handle.fd >= 0) {
+#if defined(_WIN32)
+            ::_close(handle.fd);
+#else
             ::close(handle.fd);
+#endif
             handle.fd = -1;
         }
         handle.handle_type = ExternalFrameHandleType::NONE;

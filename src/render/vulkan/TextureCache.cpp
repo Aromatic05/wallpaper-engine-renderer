@@ -413,7 +413,7 @@ std::optional<ExImageParameters> CreateExImage(uint32_t width, uint32_t height, 
         VkExternalMemoryImageCreateInfo ex_info {
             .sType       = VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_IMAGE_CREATE_INFO,
             .pNext       = NULL,
-            .handleTypes = handle_type
+            .handleTypes = static_cast<VkExternalMemoryHandleTypeFlags>(handle_type)
         };
         VkImageDrmFormatModifierListCreateInfoEXT drm_modifier_info {
             .sType = VK_STRUCTURE_TYPE_IMAGE_DRM_FORMAT_MODIFIER_LIST_CREATE_INFO_EXT,
@@ -424,7 +424,7 @@ std::optional<ExImageParameters> CreateExImage(uint32_t width, uint32_t height, 
         VkExportMemoryAllocateInfo ex_mem_info { .sType =
                                                      VK_STRUCTURE_TYPE_EXPORT_MEMORY_ALLOCATE_INFO,
                                                  .pNext = NULL,
-                                                 .handleTypes = handle_type };
+                                                 .handleTypes = static_cast<VkExternalMemoryHandleTypeFlags>(handle_type) };
         VkImageCreateInfo          info {
                      .sType       = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
                      .pNext       = export_external_fd
@@ -525,7 +525,7 @@ std::optional<ExImageParameters> CreateExImage(uint32_t width, uint32_t height, 
                 bool valid_plane_layouts = true;
                 for (std::uint32_t plane = 0; plane < image.n_planes; ++plane) {
                     const VkImageSubresource subresource {
-                        .aspectMask = kMemoryPlaneAspects[plane],
+                        .aspectMask = static_cast<VkImageAspectFlags>(kMemoryPlaneAspects[plane]),
                         .mipLevel   = 0,
                         .arrayLayer = 0,
                     };

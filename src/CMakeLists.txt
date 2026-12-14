@@ -1,7 +1,30 @@
 find_package(OpenGL REQUIRED)
 find_package(Vulkan REQUIRED)
-pkg_check_modules(LZ4 REQUIRED liblz4)
-if(NOT APPLE)
+if(WIN32)
+  find_package(lz4 CONFIG QUIET)
+  if(TARGET lz4::lz4)
+    set(LZ4_LINK_LIBRARIES lz4::lz4)
+    set(LZ4_INCLUDE_DIRS "")
+  else()
+    FetchContent_Declare(
+      lz4
+      URL https://github.com/lz4/lz4/archive/refs/tags/v1.10.0.tar.gz
+      DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
+    FetchContent_GetProperties(lz4)
+    if(NOT lz4_POPULATED)
+      FetchContent_Populate(lz4)
+    endif()
+    add_library(wplz4 STATIC
+      ${lz4_SOURCE_DIR}/lib/lz4.c
+      ${lz4_SOURCE_DIR}/lib/lz4hc.c)
+    target_include_directories(wplz4 PUBLIC ${lz4_SOURCE_DIR}/lib)
+    set(LZ4_LINK_LIBRARIES wplz4)
+    set(LZ4_INCLUDE_DIRS ${lz4_SOURCE_DIR}/lib)
+  endif()
+else()
+  pkg_check_modules(LZ4 REQUIRED liblz4)
+endif()
+if(NOT APPLE AND NOT WIN32)
   pkg_check_modules(PANGOCAIRO REQUIRED pangocairo)
   pkg_check_modules(PANGOFT2 REQUIRED pangoft2)
   pkg_check_modules(FONTCONFIG REQUIRED fontconfig)
@@ -20,9 +43,16 @@ if(ENDIAN)
   add_compile_definitions(WP_BIG_ENDIAN)
 endif()
 
-set(warn_opts
-    -Wall -Wextra -Wpedantic -Wconversion -Wsign-conversion -Wno-unused-variable
-    CACHE INTERNAL "")
+if(MSVC)
+  set(warn_opts
+      /W3 /permissive- /utf-8 /EHsc /D_CRT_SECURE_NO_WARNINGS /DNOMINMAX /DWIN32_LEAN_AND_MEAN /D_USE_MATH_DEFINES /FI${CMAKE_CURRENT_SOURCE_DIR}/common/WinCompat.h
+      CACHE INTERNAL "" FORCE)
+  add_compile_options(/FI${CMAKE_CURRENT_SOURCE_DIR}/common/WinCompat.h /utf-8 /DNOMINMAX /DWIN32_LEAN_AND_MEAN /D_CRT_SECURE_NO_WARNINGS /D_USE_MATH_DEFINES)
+else()
+  set(warn_opts
+      -Wall -Wextra -Wpedantic -Wconversion -Wsign-conversion -Wno-unused-variable
+      CACHE INTERNAL "" FORCE)
+endif()
 
 add_subdirectory(common)
 add_subdirectory(host)
@@ -76,11 +106,15 @@ target_link_libraries(
   ${PROJECT_NAME}_obj
   PUBLIC wpUtils
   PRIVATE ${InteralLib} nlohmann_json)
-target_compile_options(
-  ${PROJECT_NAME}_obj
-  PRIVATE
-    -fvisibility=hidden
-    -fvisibility-inlines-hidden)
+if(MSVC)
+  target_compile_options(${PROJECT_NAME}_obj PRIVATE ${warn_opts})
+else()
+  target_compile_options(
+    ${PROJECT_NAME}_obj
+    PRIVATE
+      -fvisibility=hidden
+      -fvisibility-inlines-hidden)
+endif()
 set_property(TARGET ${PROJECT_NAME}_obj PROPERTY POSITION_INDEPENDENT_CODE ON)
 
 add_library(${PROJECT_NAME} SHARED $<TARGET_OBJECTS:${PROJECT_NAME}_obj>)
@@ -98,7 +132,7 @@ target_include_directories(
   ${PROJECT_NAME}
   PUBLIC ../include common/utils/include
   PRIVATE . common)
-if(NOT APPLE)
+if(NOT APPLE AND NOT WIN32)
   target_link_options(
     ${PROJECT_NAME}
     PRIVATE
