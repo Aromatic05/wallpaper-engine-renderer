@@ -59,7 +59,7 @@ constexpr std::array base_device_exts {
     Extension { false, VK_EXT_IMAGE_DRM_FORMAT_MODIFIER_EXTENSION_NAME },
     Extension { false, VK_EXT_QUEUE_FAMILY_FOREIGN_EXTENSION_NAME },
     Extension { true, VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME },
-#if defined(__APPLE__)
+#if defined(__APPLE__) || defined(_WIN32)
     Extension { false, VK_KHR_EXTERNAL_MEMORY_EXTENSION_NAME },
     Extension { false, VK_KHR_EXTERNAL_SEMAPHORE_EXTENSION_NAME },
     Extension { false, VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME },

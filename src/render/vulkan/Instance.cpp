@@ -188,8 +188,10 @@ void Instance::Abandon() {
 
 bool Instance::Create(Instance& inst, std::span<const Extension> instExts,
                       std::span<const InstanceLayer> instLayers) {
-    vvk::LoadLibrary(inst.m_vklib, inst.m_dld);
-    vvk::Load(inst.m_dld);
+    if (vvk::LoadLibrary(inst.m_vklib, inst.m_dld) != VK_SUCCESS || ! vvk::Load(inst.m_dld)) {
+        LOG_ERROR("failed to load Vulkan loader library");
+        return false;
+    }
 
     EnumateExts(inst.m_extensions, inst.m_dld);
     Set<std::string> exts, layers;

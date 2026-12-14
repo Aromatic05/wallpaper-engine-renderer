@@ -41,6 +41,8 @@ VkResult LoadLibrary(utils::DynamicLibrary& dlib, vvk::InstanceDispatch& dld) {
         dlib = DynamicLibrary(name);
         if (dlib.IsOpen()) break;
     }
+#elif defined(_WIN32)
+    dlib = DynamicLibrary("vulkan-1.dll");
 #else
     dlib = DynamicLibrary("libvulkan.so.1");
     if (! dlib.IsOpen()) dlib = DynamicLibrary("libvulkan.so");
