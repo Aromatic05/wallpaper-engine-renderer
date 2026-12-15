@@ -17,7 +17,7 @@ typedef struct _GstSample GstSample;
 namespace wallpaper
 {
 
-class Image;
+struct Image;
 struct SceneTexture;
 
 namespace vulkan

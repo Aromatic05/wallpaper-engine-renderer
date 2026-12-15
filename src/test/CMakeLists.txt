@@ -423,7 +423,11 @@ add_executable(
   output-resize-integration-test
   output/output_resize_integration_test.cpp)
 
-target_link_libraries(output-resize-integration-test PRIVATE wallpaper-engine-renderer-internal "$<LINK_GROUP:RESCAN,wpVulkanRender,wpSceneBackend>")
+if(MSVC)
+  target_link_libraries(output-resize-integration-test PRIVATE wallpaper-engine-renderer-internal wpVulkanRender wpSceneBackend)
+else()
+  target_link_libraries(output-resize-integration-test PRIVATE wallpaper-engine-renderer-internal "$<LINK_GROUP:RESCAN,wpVulkanRender,wpSceneBackend>")
+endif()
 target_include_directories(
   output-resize-integration-test PRIVATE
   ..

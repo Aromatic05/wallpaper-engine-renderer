@@ -1589,6 +1589,7 @@ void ParseSpecTexName(std::string& name, const wpscene::WPMaterial& wpmat, const
         } else if (sstart_with(name, WE_QUARTER_COMPO_BUFFER_PREFIX)) {
         } else if (sstart_with(name, WE_FULL_COMPO_BUFFER_PREFIX)) {
         } else if (name == "_rt_shadowAtlas") {
+        } else if (name == "_rt_FullDepthBuffer") {
         } else if (name == kModelReflectionTargetName) {
             // 3D model reflection targets are registered lazily by model materialization, but
             // first-party grid materials may reference the sampler while their own model is not
@@ -1759,6 +1760,12 @@ bool LoadMaterial(fs::VFS& vfs, const wpscene::WPMaterial& wpmat, Scene* pScene,
             name = (pScene != nullptr && ! pScene->lightCookieTexture.empty())
                        ? pScene->lightCookieTexture
                        : "cookie/flashlight1";
+        } else if (name == "_rt_FullDepthBuffer" &&
+                   (pScene == nullptr || pScene->renderTargets.count(name) == 0)) {
+            // Soft-blending particle shaders default their depth sampler to `_rt_FullDepthBuffer`.
+            // When no scene depth target is published, bind far depth (1.0) so soft-blended
+            // particles compile and render cleanly instead of dropping the material.
+            name = "util/white";
         }
         ParseSpecTexName(name, wpmat, pScene, *pWPShaderInfo);
         material.textures.push_back(name);

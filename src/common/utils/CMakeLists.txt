@@ -14,7 +14,6 @@ PRIVATE
 )
 target_include_directories(
   ${LIB_NAME}
-  PUBLIC include ${CMAKE_CURRENT_SOURCE_DIR}/..
-  PRIVATE include/utils)
+  PUBLIC include ${CMAKE_CURRENT_SOURCE_DIR}/..)
 target_compile_options(${LIB_NAME} PRIVATE ${warn_opts})
 set_property(TARGET ${LIB_NAME} PROPERTY POSITION_INDEPENDENT_CODE ON)

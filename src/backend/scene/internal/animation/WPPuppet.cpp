@@ -465,7 +465,7 @@ const Affine3f& WPPuppet::BoneModelTransform(uint32_t index) const noexcept {
     return m_bone_model_affines[index];
 }
 
-static constexpr void genInterpolationInfo(WPPuppet::Animation::InterpolationInfo& info,
+static inline void genInterpolationInfo(WPPuppet::Animation::InterpolationInfo& info,
                                            double& cur, u32 length, double frame_time,
                                            double max_time) {
     cur          = std::fmod(cur, max_time);

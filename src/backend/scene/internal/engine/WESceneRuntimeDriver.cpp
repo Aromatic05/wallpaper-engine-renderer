@@ -35,7 +35,10 @@
 
 #include "api/scene/WESceneOutput.hpp"
 #include <atomic>
+#include <cctype>
+#include <cerrno>
 #include <chrono>
+#include <cstdlib>
 #include <charconv>
 #include <cmath>
 #include <iterator>
@@ -156,9 +159,16 @@ std::optional<std::array<float, 3>> ParseColorString(std::string_view value) {
         if (end == std::string_view::npos) return std::nullopt;
 
         const std::string_view token = value.substr(start, end - start);
-        float                  channel { 0.0f };
-        const auto [ptr, ec] = std::from_chars(token.data(), token.data() + token.size(), channel);
-        if (ec != std::errc() || ptr != token.data() + token.size()) return std::nullopt;
+        if (token.empty() || std::isspace(static_cast<unsigned char>(token.front()))) {
+            return std::nullopt;
+        }
+        const std::string token_str(token);
+        char*             ptr { nullptr };
+        errno                 = 0;
+        const float channel   = std::strtof(token_str.c_str(), &ptr);
+        if (errno == ERANGE || ptr != token_str.c_str() + token_str.size()) {
+            return std::nullopt;
+        }
 
         color[index] = channel;
         start        = end + 1;
@@ -649,7 +659,8 @@ private:
 
         const bool output_ready =
             first_bind ? m_render->init(*info) : m_render->reconfigureOutput(*info);
-        if (! output_ready || m_render->exSwapchain() == nullptr) {
+        const bool requires_ex_swapchain = info->offscreen;
+        if (! output_ready || (requires_ex_swapchain && m_render->exSwapchain() == nullptr)) {
             // Failed reconfiguration is transactional and keeps the previous swapchain alive.
             // Restore the old binding so callers can continue acquiring the prior output.
             if (! first_bind && previous && m_render->exSwapchain() != nullptr) {
@@ -997,10 +1008,10 @@ void MainHandler::loadScene() {
     }
     std::filesystem::path pkgPath_fs { m_source };
     pkgPath_fs.replace_extension("pkg");
-    std::string pkgPath  = pkgPath_fs.native();
-    std::string pkgEntry = pkgPath_fs.filename().replace_extension("json").native();
-    std::string pkgDir   = pkgPath_fs.parent_path().native();
-    std::string scene_id = pkgPath_fs.parent_path().filename().native();
+    std::string pkgPath  = pkgPath_fs.string();
+    std::string pkgEntry = pkgPath_fs.filename().replace_extension("json").string();
+    std::string pkgDir   = pkgPath_fs.parent_path().string();
+    std::string scene_id = pkgPath_fs.parent_path().filename().string();
     LOG_DEBUG_MODULE(
         "input-data",
         "input-data source='%s' assets='%s' pkg='%s' pkg_entry='%s' scene_id='%s' cache='%s'",

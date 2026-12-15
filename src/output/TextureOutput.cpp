@@ -1,9 +1,32 @@
 #include "wallpaper/OutputTargetBinding.hpp"
 #include "wallpaper/TextureOutput.hpp"
 #include "wallpaper/swapchain/ExSwapchain.hpp"
+#if defined(__linux__)
 #include <drm/drm_fourcc.h>
+#else
+#ifndef fourcc_code
+#define fourcc_code(a, b, c, d) \
+    ((uint32_t)(a) | ((uint32_t)(b) << 8) | ((uint32_t)(c) << 16) | ((uint32_t)(d) << 24))
+#endif
+#ifndef DRM_FORMAT_ABGR8888
+#define DRM_FORMAT_ABGR8888 fourcc_code('A', 'B', '2', '4')
+#endif
+#ifndef DRM_FORMAT_ARGB8888
+#define DRM_FORMAT_ARGB8888 fourcc_code('A', 'R', '2', '4')
+#endif
+#ifndef DRM_FORMAT_XBGR8888
+#define DRM_FORMAT_XBGR8888 fourcc_code('X', 'B', '2', '4')
+#endif
+#ifndef DRM_FORMAT_XRGB8888
+#define DRM_FORMAT_XRGB8888 fourcc_code('X', 'R', '2', '4')
+#endif
+#endif
 
+#if defined(_WIN32)
+#include <io.h>
+#else
 #include <unistd.h>
+#endif
 
 
 namespace wallpaper
@@ -49,7 +72,11 @@ int OwnedFileDescriptor::release() {
 }
 
 void OwnedFileDescriptor::reset(int descriptor) {
+#if defined(_WIN32)
+    if (m_descriptor >= 0) ::_close(m_descriptor);
+#else
     if (m_descriptor >= 0) ::close(m_descriptor);
+#endif
     m_descriptor = descriptor;
 }
 
@@ -109,7 +136,11 @@ Result<TextureFrame> OutputTargetBinding::acquireTexture(std::uint32_t reusableB
             return Result<TextureFrame>::failure(ResultCode::InternalError,
                                                  "shared-memory texture frame is incomplete");
         }
+#if defined(_WIN32)
+        const int descriptor = ::_dup(handle->fd);
+#else
         const int descriptor = ::dup(handle->fd);
+#endif
         if (descriptor < 0) {
             return Result<TextureFrame>::failure(ResultCode::InternalError,
                                                  "failed to duplicate shared-memory texture descriptor");
@@ -146,7 +177,11 @@ Result<TextureFrame> OutputTargetBinding::acquireTexture(std::uint32_t reusableB
                                                      "DMA-BUF texture plane is incomplete");
             }
             if (! frame.descriptorsOmitted) {
+#if defined(_WIN32)
+                const int descriptor = ::_dup(handle->planes[index].fd);
+#else
                 const int descriptor = ::dup(handle->planes[index].fd);
+#endif
                 if (descriptor < 0) {
                     return Result<TextureFrame>::failure(ResultCode::InternalError,
                                                          "failed to duplicate DMA-BUF texture descriptor");

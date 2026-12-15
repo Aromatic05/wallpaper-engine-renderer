@@ -1587,6 +1587,33 @@ void CustomShaderPass::updateBeforeUpload() {
     m_desc.update_dynamic_mesh_op();
 }
 
+static std::shared_ptr<wallpaper::Image> ResolveEmptySlotFallbackImage() {
+    static const std::shared_ptr<wallpaper::Image> image = [] {
+        auto img           = std::make_shared<wallpaper::Image>();
+        img->key           = "__we_fallback_transparent_1x1__";
+        img->header.width  = 1;
+        img->header.height = 1;
+        img->header.sample.wrapS     = wallpaper::TextureWrap::CLAMP_TO_EDGE;
+        img->header.sample.wrapT     = wallpaper::TextureWrap::CLAMP_TO_EDGE;
+        img->header.sample.magFilter = wallpaper::TextureFilter::LINEAR;
+        img->header.sample.minFilter = wallpaper::TextureFilter::LINEAR;
+        img->slots.resize(1);
+        img->slots[0].width  = 1;
+        img->slots[0].height = 1;
+        auto pixels = std::make_unique<uint8_t[]>(4);
+        std::memset(pixels.get(), 0, 4);
+        wallpaper::ImageData mipmap;
+        mipmap.width  = 1;
+        mipmap.height = 1;
+        mipmap.size   = 4;
+        mipmap.data =
+            wallpaper::ImageDataPtr(pixels.release(), [](uint8_t* ptr) { delete[] ptr; });
+        img->slots[0].mipmaps.push_back(std::move(mipmap));
+        return img;
+    }();
+    return image;
+}
+
 void CustomShaderPass::execute(const Device& device, RenderingResources& rr) {
     if (m_desc.should_execute && ! m_desc.should_execute()) {
         // Runtime-gated helper passes stay in the render graph so visibility flips do not rebuild
@@ -1658,8 +1685,18 @@ void CustomShaderPass::execute(const Device& device, RenderingResources& rr) {
         auto& slot    = m_desc.vk_textures[i];
         int   binding = m_desc.vk_tex_binding[i];
         if (binding < 0) continue;
-        if (slot.slots.empty()) continue;
-        auto&                 img = slot.getActive();
+        ImageParameters img {};
+        if (slot.slots.empty()) {
+            auto fallback = device.tex_cache().FindTex("__we_fallback_transparent_1x1__");
+            if (! fallback.has_value()) {
+                auto fallback_img = ResolveEmptySlotFallbackImage();
+                fallback          = device.tex_cache().CreateTex(*fallback_img);
+            }
+            if (! fallback.has_value() || fallback->slots.empty()) continue;
+            img = fallback->getActive();
+        } else {
+            img = slot.getActive();
+        }
         VkDescriptorImageInfo desc_img { img.sampler,
                                          img.view,
                                          VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };

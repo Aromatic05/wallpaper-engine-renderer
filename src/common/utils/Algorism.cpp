@@ -1,5 +1,5 @@
-#include "Algorism.h"
-#include "Eigen.h"
+#include "utils/Algorism.h"
+#include "utils/Eigen.h"
 
 using namespace wallpaper;
 using namespace Eigen;

@@ -1,4 +1,4 @@
-#include "Logging.h"
+#include "utils/Logging.h"
 #include <cstdlib>
 #include <cstdarg>
 #include <cstdio>
@@ -9,7 +9,7 @@
 #include <string_view>
 #include <mutex>
 
-#include "Sha.hpp"
+#include "utils/Sha.hpp"
 
 constexpr const char* level_names[] = { "INFO", "WARN", "ERROR" };
 constexpr const char* level_fmt[]   = { "%-5s", "%-5s %s:%d ", "%-5s %s:%d " };
@@ -124,7 +124,7 @@ std::string logToTmpfileWithSha1(std::span<const char> in, const char* fmt, ...)
     std::va_list          args;
     std::string           name   = utils::genSha1(in);
     std::filesystem::path fspath = std::filesystem::temp_directory_path() / name;
-    std::string           path   = fspath.native();
+    std::string           path   = fspath.string();
     auto*                 file   = std::fopen(path.c_str(), "w+");
     {
         va_start(args, fmt);
