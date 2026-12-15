@@ -2869,12 +2869,14 @@ bool GenerateTextLayoutImage(fs::VFS& vfs, wpscene::WPTextObject& object,
             static_cast<float>(static_cast<double>(resolved_height) * display_units_per_layout_unit),
         };
     } else if (! object.limitwidth) {
+        if (object.effects.empty()) {
         resolved_width  = std::max(resolved_width, bounds_width + padding_horizontal);
         resolved_height = std::max(resolved_height, bounds_height + padding_vertical);
         object.size     = {
             static_cast<float>(static_cast<double>(resolved_width) * display_units_per_layout_unit),
             static_cast<float>(static_cast<double>(resolved_height) * display_units_per_layout_unit),
         };
+        }
     }
 
     const int width  = resolved_width;
@@ -3001,10 +3003,12 @@ bool GenerateTextLayoutImage(fs::VFS& vfs, wpscene::WPTextObject& object,
         std::max(1, static_cast<int>(std::ceil(raster_scale))),
     });
     const int margin = TextLayerUsesTightTransparentGlyphBounds(object) ? gutter : effect_margin;
-    const int crop_min_x = object.opaquebackground ? 0 : std::max(0, min_x - margin);
-    const int crop_min_y = object.opaquebackground ? 0 : std::max(0, min_y - margin);
-    const int crop_max_x = object.opaquebackground ? (raster_width - 1) : std::min(raster_width - 1, max_x + margin);
-    const int crop_max_y = object.opaquebackground ? (raster_height - 1) : std::min(raster_height - 1, max_y + margin);
+    const bool preserve_full_canvas =
+        object.opaquebackground || (object.size_explicit && ! object.effects.empty());
+    const int crop_min_x = preserve_full_canvas ? 0 : std::max(0, min_x - margin);
+    const int crop_min_y = preserve_full_canvas ? 0 : std::max(0, min_y - margin);
+    const int crop_max_x = preserve_full_canvas ? (raster_width - 1) : std::min(raster_width - 1, max_x + margin);
+    const int crop_max_y = preserve_full_canvas ? (raster_height - 1) : std::min(raster_height - 1, max_y + margin);
     const int crop_w     = std::max(1, crop_max_x - crop_min_x + 1);
     const int crop_h     = std::max(1, crop_max_y - crop_min_y + 1);
 

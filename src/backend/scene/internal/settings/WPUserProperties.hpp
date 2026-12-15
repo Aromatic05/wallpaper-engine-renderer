@@ -68,6 +68,18 @@ inline bool IsUserPropertyTruthy(const UserPropertyValue& value) {
     return ! lowered.empty() && lowered != "0" && lowered != "false";
 }
 
+// JavaScript truthiness for project.json `condition` expressions (e.g. `time.value` where
+// `time` is a combo property whose selected option value is the non-empty string `"0"`).
+inline bool IsUserPropertyExpressionTruthy(const UserPropertyValue& value) {
+    if (const auto* shader_value = std::get_if<ShaderValue>(&value)) {
+        for (size_t i = 0; i < shader_value->size(); i++) {
+            if (std::abs((*shader_value)[i]) > 0.0001f) return true;
+        }
+        return false;
+    }
+    return ! std::get<std::string>(value).empty();
+}
+
 inline bool MatchesUserPropertyCondition(const UserProperty& property,
                                          std::string_view   condition) {
     const auto trimmed = TrimString(condition);
@@ -231,7 +243,8 @@ public:
     bool Evaluate() {
         auto value = ParseOr();
         SkipSpace();
-        return value.has_value() && m_pos == m_expression.size() && IsUserPropertyTruthy(*value);
+        return value.has_value() && m_pos == m_expression.size() &&
+               IsUserPropertyExpressionTruthy(*value);
     }
 
 private:
@@ -242,7 +255,8 @@ private:
             if (!Consume("||")) break;
             auto rhs = ParseAnd();
             if (!rhs.has_value()) return std::nullopt;
-            lhs = MakeUserPropertyBool(IsUserPropertyTruthy(*lhs) || IsUserPropertyTruthy(*rhs));
+            lhs = MakeUserPropertyBool(IsUserPropertyExpressionTruthy(*lhs) ||
+                                       IsUserPropertyExpressionTruthy(*rhs));
         }
         return lhs;
     }
@@ -254,7 +268,8 @@ private:
             if (!Consume("&&")) break;
             auto rhs = ParseEquality();
             if (!rhs.has_value()) return std::nullopt;
-            lhs = MakeUserPropertyBool(IsUserPropertyTruthy(*lhs) && IsUserPropertyTruthy(*rhs));
+            lhs = MakeUserPropertyBool(IsUserPropertyExpressionTruthy(*lhs) &&
+                                       IsUserPropertyExpressionTruthy(*rhs));
         }
         return lhs;
     }
@@ -294,7 +309,7 @@ private:
         if (Consume("!")) {
             auto value = ParseUnary();
             if (!value.has_value()) return std::nullopt;
-            return MakeUserPropertyBool(!IsUserPropertyTruthy(*value));
+            return MakeUserPropertyBool(!IsUserPropertyExpressionTruthy(*value));
         }
         return ParsePrimary();
     }
