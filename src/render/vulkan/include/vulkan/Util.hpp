@@ -23,6 +23,12 @@ inline bool CreateStagingBuffer(VmaAllocator allocator, std::size_t size,
 
     VmaAllocationCreateInfo vma_info = {};
     vma_info.usage                   = VMA_MEMORY_USAGE_CPU_ONLY;
+    if (size >= 64u * 1024u) {
+        // Transient texture-upload staging buffers are retired on the next frame; dedicated
+        // allocations return their backing memory to the OS immediately instead of leaving
+        // idle VMA heap blocks pinned after scene load.
+        vma_info.flags = VMA_ALLOCATION_CREATE_DEDICATED_MEMORY_BIT;
+    }
     VVK_CHECK_BOOL_RE(vvk::CreateBuffer(allocator, ci, vma_info, buffer.handle));
     return true;
 }

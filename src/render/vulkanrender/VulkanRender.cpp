@@ -35,6 +35,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <thread>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -805,10 +806,31 @@ void VulkanRender::Impl::DestroyRenderingResource(RenderingResources& rr) {}
 bool VulkanRender::Impl::waitPendingSwapchainFrame() {
     if (! m_swapchain_frame_inflight) return true;
     RenderingResources& rr = m_rendering_resources;
+#if defined(_WIN32)
+    // Intel Windows Vulkan drivers busy-spin a CPU core inside blocking vkWaitForFences.
+    // Poll vkGetFenceStatus with short 1ms sleeps first so GPU-bound scenes stay cool on CPU.
+    VkResult status = rr.fence_frame.GetStatus();
+    if (status == VK_NOT_READY) {
+        constexpr int kMaxSleepPolls = 100;
+        for (int i = 0; i < kMaxSleepPolls; ++i) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            status = rr.fence_frame.GetStatus();
+            if (status != VK_NOT_READY) break;
+        }
+    }
+    if (status == VK_NOT_READY) {
+        status = rr.fence_frame.Wait(vk_wait_time);
+    }
+    if (! checkVkResult(status, "wait pending swapchain frame fence")) {
+        m_swapchain_frame_inflight = false;
+        return false;
+    }
+#else
     if (! checkVkResult(rr.fence_frame.Wait(vk_wait_time), "wait pending swapchain frame fence")) {
         m_swapchain_frame_inflight = false;
         return false;
     }
+#endif
     m_swapchain_frame_inflight = false;
     if (m_device) {
         m_device->tex_cache().RetireCompletedUploads();
@@ -1501,6 +1523,26 @@ void VulkanRender::Impl::setRenderTargetSize(Scene& scene, rg::RenderGraph& rg) 
             // logical extent. Only text-owned runtime targets intentionally diverge these values.
             rt.mapWidth  = rt.width;
             rt.mapHeight = rt.height;
+        } else if (! rt.bind.enable && rt.allowReuse && ! rt.depthCompare &&
+                   item.first != "_rt_shadowAtlas" && ext.width >= 256 && ext.height >= 256 &&
+                   rt.width > 0 && rt.height > 0 &&
+                   (rt.width > static_cast<i32>(ext.width) ||
+                    rt.height > static_cast<i32>(ext.height))) {
+            // Transient offscreen effect targets authored at 4K/1440p do not need to supersample
+            // beyond the physical display extent. Uniformly capping them to the output resolution
+            // preserves aspect ratio and UV mapping, cuts fragment shading by 2x-4x, and lets them
+            // share the display-sized TextureCache aliasing pool.
+            const double sx    = static_cast<double>(ext.width) / static_cast<double>(rt.width);
+            const double sy    = static_cast<double>(ext.height) / static_cast<double>(rt.height);
+            const double scale = std::min(sx, sy);
+            const i32    content_w = rt.ContentWidth();
+            const i32    content_h = rt.ContentHeight();
+            rt.width  = std::max<i32>(2, static_cast<i32>(std::lround(rt.width * scale)));
+            rt.height = std::max<i32>(2, static_cast<i32>(std::lround(rt.height * scale)));
+            rt.mapWidth =
+                std::max<i32>(1, static_cast<i32>(std::lround(content_w * scale)));
+            rt.mapHeight =
+                std::max<i32>(1, static_cast<i32>(std::lround(content_h * scale)));
         }
     }
     for (auto& item : scene.renderTargets) {

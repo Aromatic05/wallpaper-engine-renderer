@@ -105,8 +105,14 @@ bool Swapchain::Create(Device& device, VkSurfaceKHR surface, VkExtent2D extent, 
 
     auto& surfaceCapabilities = swap_details.capabilities;
 
+#if defined(_WIN32)
+    // Single-frame-in-flight desktop wallpaper presentation only needs double buffering
+    // (minImageCount), saving one full-resolution swapchain surface in shared GPU memory.
+    uint32_t image_count = surfaceCapabilities.minImageCount;
+#else
     // triple
     uint32_t image_count = surfaceCapabilities.minImageCount + 1;
+#endif
     if (surfaceCapabilities.maxImageCount > 0 && image_count > surfaceCapabilities.maxImageCount)
         image_count = surfaceCapabilities.maxImageCount;
     surfaceCapabilities.currentExtent = swap.m_extent;
