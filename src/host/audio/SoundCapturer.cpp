@@ -103,6 +103,7 @@ public:
 
         if (ma_device_init(&m_context, &config, &m_device) != MA_SUCCESS) {
             LOG_ERROR("SoundCapturer: failed to init WASAPI loopback device");
+            m_init_failed = true;
             UnInit();
             return false;
         }
@@ -110,6 +111,7 @@ public:
 
         if (ma_device_start(&m_device) != MA_SUCCESS) {
             LOG_ERROR("SoundCapturer: failed to start WASAPI loopback device");
+            m_init_failed = true;
             UnInit();
             return false;
         }

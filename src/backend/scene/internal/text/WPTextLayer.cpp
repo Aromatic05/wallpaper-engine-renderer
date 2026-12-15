@@ -36,7 +36,7 @@
 #endif
 #include <windows.h>
 #include <d2d1.h>
-#include <dwrite.h>
+#include <dwrite_3.h>
 #include <wincodec.h>
 #include <wrl/client.h>
 #endif
@@ -2590,7 +2590,110 @@ std::wstring ResolveDWriteFontFamily(const std::string& font_spec) {
     return wide.empty() ? L"Segoe UI" : wide;
 }
 
-bool GenerateTextLayoutImage(fs::VFS& /*vfs*/, wpscene::WPTextObject& object,
+struct DWriteResolvedFont {
+    std::wstring                                  family_name;
+    Microsoft::WRL::ComPtr<IDWriteFontCollection> collection;
+    Microsoft::WRL::ComPtr<IDWriteFactory5>       factory5;
+    Microsoft::WRL::ComPtr<IDWriteInMemoryFontFileLoader> mem_loader;
+
+    DWriteResolvedFont() = default;
+    DWriteResolvedFont(std::wstring name,
+                       Microsoft::WRL::ComPtr<IDWriteFontCollection> col,
+                       Microsoft::WRL::ComPtr<IDWriteFactory5> f5 = nullptr,
+                       Microsoft::WRL::ComPtr<IDWriteInMemoryFontFileLoader> loader = nullptr)
+        : family_name(std::move(name)),
+          collection(std::move(col)),
+          factory5(std::move(f5)),
+          mem_loader(std::move(loader)) {}
+    DWriteResolvedFont(DWriteResolvedFont&&) noexcept            = default;
+    DWriteResolvedFont& operator=(DWriteResolvedFont&&) noexcept = default;
+    DWriteResolvedFont(const DWriteResolvedFont&)                = delete;
+    DWriteResolvedFont& operator=(const DWriteResolvedFont&)     = delete;
+    ~DWriteResolvedFont() {
+        collection.Reset();
+        if (factory5 && mem_loader) {
+            factory5->UnregisterFontFileLoader(mem_loader.Get());
+        }
+    }
+};
+
+DWriteResolvedFont ResolveDWriteFont(IDWriteFactory* dwrite, fs::VFS& vfs,
+                                     const std::string& font_spec) {
+    using Microsoft::WRL::ComPtr;
+    if (! font_spec.empty() && ! font_spec.starts_with("systemfont_") &&
+        IsSupportedFontAssetPath(font_spec)) {
+        const std::string asset_path = NormalizeAssetPath(vfs, font_spec);
+        if (vfs.Contains(asset_path)) {
+            std::shared_ptr<fs::IBinaryStream> stream = vfs.Open(asset_path);
+            if (stream) {
+                const auto byte_size = stream->Size();
+                if (byte_size > 0 && byte_size <= 64 * 1024 * 1024) {
+                    std::vector<uint8_t> bytes(static_cast<size_t>(byte_size));
+                    const auto           read_bytes =
+                        stream->Read(reinterpret_cast<char*>(bytes.data()), bytes.size());
+                    if (read_bytes > 0) {
+                        ComPtr<IDWriteFactory5> factory5;
+                        if (SUCCEEDED(dwrite->QueryInterface(IID_PPV_ARGS(factory5.GetAddressOf())))) {
+                            ComPtr<IDWriteInMemoryFontFileLoader> mem_loader;
+                            if (SUCCEEDED(factory5->CreateInMemoryFontFileLoader(
+                                    mem_loader.GetAddressOf())) &&
+                                SUCCEEDED(factory5->RegisterFontFileLoader(mem_loader.Get()))) {
+                                ComPtr<IDWriteFontFile> font_file;
+                                const HRESULT           file_hr =
+                                    mem_loader->CreateInMemoryFontFileReference(
+                                        factory5.Get(),
+                                        bytes.data(),
+                                        static_cast<UINT32>(read_bytes),
+                                        nullptr,
+                                        font_file.GetAddressOf());
+                                ComPtr<IDWriteFontSetBuilder1> builder;
+                                ComPtr<IDWriteFontSet>         font_set;
+                                ComPtr<IDWriteFontCollection1> collection1;
+                                std::wstring                   family_name;
+                                if (SUCCEEDED(file_hr) &&
+                                    SUCCEEDED(factory5->CreateFontSetBuilder(builder.GetAddressOf())) &&
+                                    SUCCEEDED(builder->AddFontFile(font_file.Get())) &&
+                                    SUCCEEDED(builder->CreateFontSet(font_set.GetAddressOf())) &&
+                                    SUCCEEDED(factory5->CreateFontCollectionFromFontSet(
+                                        font_set.Get(), collection1.GetAddressOf())) &&
+                                    collection1->GetFontFamilyCount() > 0) {
+                                    ComPtr<IDWriteFontFamily> family;
+                                    ComPtr<IDWriteLocalizedStrings> names;
+                                    if (SUCCEEDED(collection1->GetFontFamily(0, family.GetAddressOf())) &&
+                                        SUCCEEDED(family->GetFamilyNames(names.GetAddressOf())) &&
+                                        names->GetCount() > 0) {
+                                        UINT32 len = 0;
+                                        if (SUCCEEDED(names->GetStringLength(0, &len)) && len > 0) {
+                                            family_name.resize(len + 1, L'\0');
+                                            if (SUCCEEDED(names->GetString(
+                                                    0, family_name.data(), len + 1))) {
+                                                family_name.resize(len);
+                                            } else {
+                                                family_name.clear();
+                                            }
+                                        }
+                                    }
+                                }
+                                if (! family_name.empty() && collection1) {
+                                    ComPtr<IDWriteFontCollection> base_collection;
+                                    collection1.As(&base_collection);
+                                    return DWriteResolvedFont { std::move(family_name),
+                                                                std::move(base_collection),
+                                                                std::move(factory5),
+                                                                std::move(mem_loader) };
+                                }
+                                factory5->UnregisterFontFileLoader(mem_loader.Get());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    return DWriteResolvedFont { ResolveDWriteFontFamily(font_spec), nullptr };
+}
+
+bool GenerateTextLayoutImage(fs::VFS& vfs, wpscene::WPTextObject& object,
                              const std::string& texture_key, double render_scale,
                              double authoring_scale,
                              TextRasterLayoutResult* out_image, std::string* /*out_error*/) {
@@ -2624,13 +2727,21 @@ bool GenerateTextLayoutImage(fs::VFS& /*vfs*/, wpscene::WPTextObject& object,
 
     const auto  authored_padding = ResolveTextLayoutPadding(object);
     const float raster_density   = ResolveTextRasterDensityFactor(object);
-    const double scene_geometry_scale = ResolveBaseTextGeometryScale(authoring_scale);
-    const double backing_scale        = std::max(std::max(1.0, render_scale), scene_geometry_scale);
-    double raster_scale = std::max(static_cast<double>(kMinTextVisualScaleFactor),
-                                   backing_scale * static_cast<double>(raster_density));
-    double display_scale =
-        scene_geometry_scale / std::max(raster_scale, static_cast<double>(kMinTextVisualScaleFactor));
-    const double display_units_per_layout_unit = raster_scale * display_scale;
+    double scene_geometry_scale          = ResolveBaseTextGeometryScale(authoring_scale);
+    double backing_scale                 = 1.0;
+    double display_units_per_layout_unit = 1.0;
+    double raster_scale                  = 1.0;
+    double display_scale                 = 1.0;
+    const auto refresh_text_scales       = [&]() {
+        backing_scale = std::max(std::max(1.0, render_scale), scene_geometry_scale);
+        raster_scale  = std::max(static_cast<double>(kMinTextVisualScaleFactor),
+                                 backing_scale * static_cast<double>(raster_density));
+        display_scale = scene_geometry_scale /
+                        std::max(raster_scale,
+                                 static_cast<double>(kMinTextVisualScaleFactor));
+        display_units_per_layout_unit = raster_scale * display_scale;
+    };
+    refresh_text_scales();
 
     const auto scale_metric = [&](double value, int min_value) -> int {
         if (! std::isfinite(value) || value <= 0.0) return min_value;
@@ -2640,24 +2751,111 @@ bool GenerateTextLayoutImage(fs::VFS& /*vfs*/, wpscene::WPTextObject& object,
                                              static_cast<double>(kMinTextVisualScaleFactor)))));
     };
 
-    const std::array<int32_t, 4> padding {
+    std::array<int32_t, 4> padding {
         scale_metric(static_cast<double>(authored_padding[0]), authored_padding[0] > 0 ? 1 : 0),
         scale_metric(static_cast<double>(authored_padding[1]), authored_padding[1] > 0 ? 1 : 0),
         scale_metric(static_cast<double>(authored_padding[2]), authored_padding[2] > 0 ? 1 : 0),
         scale_metric(static_cast<double>(authored_padding[3]), authored_padding[3] > 0 ? 1 : 0),
     };
-    const int padding_horizontal = TextPaddingHorizontal(padding);
-    const int padding_vertical   = TextPaddingVertical(padding);
+    int padding_horizontal = TextPaddingHorizontal(padding);
+    int padding_vertical   = TextPaddingVertical(padding);
 
-    const float        font_px = static_cast<float>(std::max(1.0, static_cast<double>(object.pointsize)));
-    const std::wstring family  = ResolveDWriteFontFamily(object.font);
+    const float              font_px       = static_cast<float>(std::max(1.0, static_cast<double>(object.pointsize)));
+    const DWriteResolvedFont resolved_font = ResolveDWriteFont(dwrite.Get(), vfs, object.font);
 
     ComPtr<IDWriteTextFormat> format;
-    if (FAILED(dwrite->CreateTextFormat(family.c_str(), nullptr, DWRITE_FONT_WEIGHT_REGULAR,
+    if (FAILED(dwrite->CreateTextFormat(resolved_font.family_name.c_str(),
+                                        resolved_font.collection.Get(),
+                                        DWRITE_FONT_WEIGHT_REGULAR,
                                         DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL,
                                         font_px, L"", format.GetAddressOf()))) {
         return false;
     }
+
+    const std::wstring text = Utf8ToWide(object.text);
+
+    int requested_max_width = 0;
+    if (object.limitwidth) {
+        if (object.maxwidth > 0.0f) {
+            requested_max_width = scale_metric(static_cast<double>(object.maxwidth), 1);
+        } else if (object.size_explicit && object.size[0] > 0.0f) {
+            requested_max_width = scale_metric(static_cast<double>(object.size[0]), 1);
+        }
+    }
+
+    const bool  constrain_width = requested_max_width > 0;
+    const float measure_max_w =
+        constrain_width ? static_cast<float>(std::max(1, requested_max_width - padding_horizontal))
+                        : 1000000.0f;
+    format->SetWordWrapping(constrain_width ? DWRITE_WORD_WRAPPING_WRAP
+                                            : DWRITE_WORD_WRAPPING_NO_WRAP);
+    format->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+    format->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
+
+    ComPtr<IDWriteTextLayout> measure_layout;
+    if (FAILED(dwrite->CreateTextLayout(text.c_str(), static_cast<UINT32>(text.size()),
+                                        format.Get(), measure_max_w, 1000000.0f,
+                                        measure_layout.GetAddressOf()))) {
+        return false;
+    }
+
+    DWRITE_TEXT_METRICS metrics {};
+    measure_layout->GetMetrics(&metrics);
+    float measured_h = metrics.height;
+    if (object.limitrows && object.maxrows > 0 &&
+        metrics.lineCount > static_cast<UINT32>(object.maxrows)) {
+        std::vector<DWRITE_LINE_METRICS> line_metrics(metrics.lineCount);
+        UINT32                           actual_lines = 0;
+        if (SUCCEEDED(measure_layout->GetLineMetrics(
+                line_metrics.data(), metrics.lineCount, &actual_lines))) {
+            const UINT32 limit = std::min<UINT32>(actual_lines, static_cast<UINT32>(object.maxrows));
+            float        clipped_h = 0.0f;
+            for (UINT32 i = 0; i < limit; ++i) clipped_h += line_metrics[i].height;
+            if (clipped_h > 0.0f) measured_h = clipped_h;
+        }
+    }
+
+    const int bounds_width =
+        std::max(1, static_cast<int>(std::ceil(metrics.widthIncludingTrailingWhitespace)));
+    const int bounds_height = std::max(1, static_cast<int>(std::ceil(measured_h)));
+
+    const double measured_geometry_scale =
+        ResolveMeasuredTextGeometryScale(object, scene_geometry_scale, bounds_width, bounds_height);
+    if (std::abs(measured_geometry_scale - scene_geometry_scale) > 0.000001) {
+        scene_geometry_scale = measured_geometry_scale;
+        refresh_text_scales();
+        padding = {
+            scale_metric(static_cast<double>(authored_padding[0]), authored_padding[0] > 0 ? 1 : 0),
+            scale_metric(static_cast<double>(authored_padding[1]), authored_padding[1] > 0 ? 1 : 0),
+            scale_metric(static_cast<double>(authored_padding[2]), authored_padding[2] > 0 ? 1 : 0),
+            scale_metric(static_cast<double>(authored_padding[3]), authored_padding[3] > 0 ? 1 : 0),
+        };
+        padding_horizontal = TextPaddingHorizontal(padding);
+        padding_vertical   = TextPaddingVertical(padding);
+    }
+
+    int resolved_width  = scale_metric(static_cast<double>(object.size[0]), 1);
+    int resolved_height = scale_metric(static_cast<double>(object.size[1]), 1);
+    if (! object.size_explicit || object.size[0] <= 0.0f || object.size[1] <= 0.0f) {
+        resolved_width =
+            requested_max_width > 0 ? requested_max_width
+                                    : std::max(bounds_width + padding_horizontal, 1);
+        resolved_height = std::max(bounds_height + padding_vertical, 1);
+        object.size     = {
+            static_cast<float>(static_cast<double>(resolved_width) * display_units_per_layout_unit),
+            static_cast<float>(static_cast<double>(resolved_height) * display_units_per_layout_unit),
+        };
+    } else if (! object.limitwidth) {
+        resolved_width  = std::max(resolved_width, bounds_width + padding_horizontal);
+        resolved_height = std::max(resolved_height, bounds_height + padding_vertical);
+        object.size     = {
+            static_cast<float>(static_cast<double>(resolved_width) * display_units_per_layout_unit),
+            static_cast<float>(static_cast<double>(resolved_height) * display_units_per_layout_unit),
+        };
+    }
+
+    const int width  = resolved_width;
+    const int height = resolved_height;
 
     DWRITE_TEXT_ALIGNMENT h_align = DWRITE_TEXT_ALIGNMENT_CENTER;
     if (object.horizontalalign == "left") h_align = DWRITE_TEXT_ALIGNMENT_LEADING;
@@ -2668,24 +2866,15 @@ bool GenerateTextLayoutImage(fs::VFS& /*vfs*/, wpscene::WPTextObject& object,
     if (object.verticalalign == "top") v_align = DWRITE_PARAGRAPH_ALIGNMENT_NEAR;
     else if (object.verticalalign == "bottom") v_align = DWRITE_PARAGRAPH_ALIGNMENT_FAR;
     format->SetParagraphAlignment(v_align);
-    format->SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP);
 
-    const std::wstring text = Utf8ToWide(object.text);
-    const int target_w = std::max(1, scale_metric(static_cast<double>(object.size[0]), 1));
-    const int target_h = std::max(1, scale_metric(static_cast<double>(object.size[1]), 1));
-    const float inner_w = static_cast<float>(std::max(1, target_w - padding_horizontal));
-    const float inner_h = static_cast<float>(std::max(1, target_h - padding_vertical));
+    const float inner_w = static_cast<float>(std::max(1, width - padding_horizontal));
+    const float inner_h = static_cast<float>(std::max(1, height - padding_vertical));
 
     ComPtr<IDWriteTextLayout> layout;
     if (FAILED(dwrite->CreateTextLayout(text.c_str(), static_cast<UINT32>(text.size()),
                                         format.Get(), inner_w, inner_h, layout.GetAddressOf()))) {
         return false;
     }
-
-    DWRITE_TEXT_METRICS metrics {};
-    layout->GetMetrics(&metrics);
-    const int width  = std::max(target_w, static_cast<int>(std::ceil(metrics.widthIncludingTrailingWhitespace)) + padding_horizontal);
-    const int height = std::max(target_h, static_cast<int>(std::ceil(metrics.height)) + padding_vertical);
 
     int raster_width  = std::max(1, static_cast<int>(std::lround(static_cast<double>(width) * raster_scale)));
     int raster_height = std::max(1, static_cast<int>(std::lround(static_cast<double>(height) * raster_scale)));
@@ -2694,7 +2883,7 @@ bool GenerateTextLayoutImage(fs::VFS& /*vfs*/, wpscene::WPTextObject& object,
         const double shrink = std::min(static_cast<double>(kMaxDim) / raster_width,
                                        static_cast<double>(kMaxDim) / raster_height);
         raster_scale *= shrink;
-        display_scale = scene_geometry_scale / std::max(raster_scale, static_cast<double>(kMinTextVisualScaleFactor));
+        display_scale = display_units_per_layout_unit / raster_scale;
         raster_width  = std::max(1, static_cast<int>(std::lround(static_cast<double>(width) * raster_scale)));
         raster_height = std::max(1, static_cast<int>(std::lround(static_cast<double>(height) * raster_scale)));
     }
@@ -2730,9 +2919,22 @@ bool GenerateTextLayoutImage(fs::VFS& /*vfs*/, wpscene::WPTextObject& object,
     rt->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
     rt->SetTransform(D2D1::Matrix3x2F::Scale(static_cast<float>(raster_scale), static_cast<float>(raster_scale)));
     if (! text.empty()) {
+        const bool clip_rows = object.limitrows && object.maxrows > 0 &&
+                               metrics.lineCount > static_cast<UINT32>(object.maxrows);
+        if (clip_rows) {
+            rt->PushAxisAlignedClip(
+                D2D1::RectF(static_cast<float>(padding[3]),
+                            static_cast<float>(padding[0]),
+                            static_cast<float>(padding[3]) + inner_w,
+                            static_cast<float>(padding[0]) + measured_h),
+                D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+        }
         rt->DrawTextLayout(
             D2D1::Point2F(static_cast<float>(padding[3]), static_cast<float>(padding[0])),
             layout.Get(), brush.Get(), D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT);
+        if (clip_rows) {
+            rt->PopAxisAlignedClip();
+        }
     }
     if (FAILED(rt->EndDraw())) return false;
 

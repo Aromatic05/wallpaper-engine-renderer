@@ -173,6 +173,12 @@ bool Device::Create(Instance& inst, std::span<const Extension> exts, VkExtent2D 
         allocatorInfo.physicalDevice         = *device.m_gpu;
         allocatorInfo.device                 = *device.m_device;
         allocatorInfo.instance               = *inst.inst();
+#if defined(_WIN32)
+        VmaVulkanFunctions vmaFuncs          = {};
+        vmaFuncs.vkGetInstanceProcAddr       = inst.inst().Dispatch().vkGetInstanceProcAddr;
+        vmaFuncs.vkGetDeviceProcAddr         = inst.inst().Dispatch().vkGetDeviceProcAddr;
+        allocatorInfo.pVulkanFunctions       = &vmaFuncs;
+#endif
         VVK_CHECK_BOOL_RE(vvk::CreateVmaAllocator(allocatorInfo, device.m_allocator));
     }
     device.m_tex_cache = std::make_unique<TextureCache>(device);
