@@ -53,6 +53,12 @@ if(APPLE)
       "-framework CoreMedia"
       "-framework CoreVideo"
       "-framework Foundation")
+elseif(WIN32)
+  target_link_libraries(${LIB_NAME} PRIVATE
+      mfplat
+      mfreadwrite
+      mfuuid
+      ole32)
 endif()
 target_include_directories(${LIB_NAME}
   PUBLIC include
