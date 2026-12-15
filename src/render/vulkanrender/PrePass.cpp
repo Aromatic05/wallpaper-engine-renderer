@@ -40,6 +40,7 @@ void PrePass::prepare(Scene& scene, const Device& device, RenderingResources&) {
 }
 
 void PrePass::execute(const Device&, RenderingResources& rr) {
+    rr.endActiveRenderPass();
     auto&                   cmd = rr.command;
     VkImageSubresourceRange base_srang {
         .aspectMask     = VK_IMAGE_ASPECT_COLOR_BIT,
@@ -74,7 +75,8 @@ void PrePass::execute(const Device&, RenderingResources& rr) {
         .sType            = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
         .pNext            = nullptr,
         .srcAccessMask    = VK_ACCESS_TRANSFER_WRITE_BIT,
-        .dstAccessMask    = VK_ACCESS_MEMORY_READ_BIT,
+        .dstAccessMask    = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_READ_BIT |
+                            VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
         .oldLayout        = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
         .newLayout        = m_desc.layout,
         .image            = m_desc.vk_result.handle,
@@ -82,7 +84,8 @@ void PrePass::execute(const Device&, RenderingResources& rr) {
     };
 
     cmd.PipelineBarrier(VK_PIPELINE_STAGE_TRANSFER_BIT,
-                        VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+                        VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT |
+                            VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
                         VK_DEPENDENCY_BY_REGION_BIT,
                         imb);
 }

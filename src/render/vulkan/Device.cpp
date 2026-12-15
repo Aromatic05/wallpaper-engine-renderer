@@ -173,6 +173,10 @@ bool Device::Create(Instance& inst, std::span<const Extension> exts, VkExtent2D 
         allocatorInfo.physicalDevice         = *device.m_gpu;
         allocatorInfo.device                 = *device.m_device;
         allocatorInfo.instance               = *inst.inst();
+        // Default VMA block size is 256 MiB for heaps > 1 GiB, which reserves 256-768 MiB of
+        // shared system RAM on integrated GPUs even for lightweight scenes. Use 16 MiB blocks
+        // so GPU memory commitment closely tracks actual texture and render-target residency.
+        allocatorInfo.preferredLargeHeapBlockSize = 16ull * 1024ull * 1024ull;
 #if defined(_WIN32)
         VmaVulkanFunctions vmaFuncs          = {};
         vmaFuncs.vkGetInstanceProcAddr       = inst.inst().Dispatch().vkGetInstanceProcAddr;

@@ -46,6 +46,8 @@ public:
     // all render pass
     std::vector<NodeID>                topologicalOrder() const;
     std::vector<std::vector<TexNode*>> getLastReadTexs(std::span<const NodeID>) const;
+    std::vector<std::vector<std::string>>
+    getCompileTimeReleaseKeys(std::span<const NodeID>) const;
 
     void ToGraphviz(std::string_view path) const { m_dg.ToGraphviz(path); };
 

@@ -52,6 +52,7 @@ void ClearPass::refreshResources(Scene& scene, const Device& device, RenderingRe
 }
 
 void ClearPass::execute(const Device&, RenderingResources& rr) {
+    rr.endActiveRenderPass();
     auto& img = m_desc.vk_target;
     if (! img.handle) {
         setPrepared(false);

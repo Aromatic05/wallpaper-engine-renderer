@@ -136,7 +136,7 @@ std::optional<vvk::RenderPass> CreateRenderPass(const vvk::Device& device,
     attachments[0] = VkAttachmentDescription {
         .format = format,
         .samples = plan.sample_count,
-        .loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR,
+        .loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE,
         .storeOp = plan.uses_resolve ? VK_ATTACHMENT_STORE_OP_DONT_CARE
                                      : VK_ATTACHMENT_STORE_OP_STORE,
         .stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE,
@@ -327,14 +327,15 @@ void FinPass::refreshResources(Scene& scene, const Device& device, RenderingReso
 }
 
 void FinPass::execute(const Device& device, RenderingResources& rr) {
+    rr.endActiveRenderPass();
     auto& cmd    = rr.command;
     auto& outext = m_desc.vk_present.extent;
 
-    // Surface swapchains are currently recreated with a new VulkanRender, but keep the final pass
-    // correct if an output binding starts replacing present images in place. The previous frame is
-    // fenced before this method runs, so the old framebuffer and multisample attachment can be
-    // retired before allocating the new extent.
-    m_desc.fb = {};
+    if (m_fb_cache_extent.width != outext.width || m_fb_cache_extent.height != outext.height ||
+        m_fb_cache_extent.depth != outext.depth) {
+        m_fb_cache.clear();
+        m_fb_cache_extent = outext;
+    }
     if (! EnsureMultisampleColorImage(device,
                                       outext,
                                       m_desc.present_format,
@@ -351,7 +352,8 @@ void FinPass::execute(const Device& device, RenderingResources& rr) {
         .baseArrayLayer = 0,
         .layerCount     = VK_REMAINING_ARRAY_LAYERS,
     };
-    {
+    auto fb_it = m_fb_cache.find(m_desc.vk_present.view);
+    if (fb_it == m_fb_cache.end()) {
         const auto plan = BuildFinalOutputAttachmentPlan(m_sample_count);
         std::array<VkImageView, 2> attachments {
             plan.uses_resolve ? *m_msaa_color.view : m_desc.vk_present.view,
@@ -367,8 +369,11 @@ void FinPass::execute(const Device& device, RenderingResources& rr) {
             .height = m_desc.vk_present.extent.height,
             .layers = 1,
         };
-        if (device.handle().CreateFramebuffer(info, m_desc.fb) != VK_SUCCESS) return;
+        vvk::Framebuffer fb;
+        if (device.handle().CreateFramebuffer(info, fb) != VK_SUCCESS) return;
+        fb_it = m_fb_cache.emplace(m_desc.vk_present.view, std::move(fb)).first;
     }
+    const VkFramebuffer active_fb = *fb_it->second;
     {
         VkDescriptorImageInfo desc_img {
             .sampler     = m_desc.vk_result.sampler,
@@ -411,14 +416,14 @@ void FinPass::execute(const Device& device, RenderingResources& rr) {
         .sType       = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO,
         .pNext       = nullptr,
         .renderPass  = *m_desc.pipeline.pass,
-        .framebuffer = *m_desc.fb,
+        .framebuffer = active_fb,
         .renderArea =
             VkRect2D {
                 .offset = { 0, 0 },
                 .extent = { outext.width, outext.height },
             },
-        .clearValueCount = 1,
-        .pClearValues    = &m_desc.clear_value,
+        .clearValueCount = 0,
+        .pClearValues    = nullptr,
     };
     cmd.BeginRenderPass(pass_begin_info, VK_SUBPASS_CONTENTS_INLINE);
 
@@ -464,6 +469,8 @@ void FinPass::execute(const Device& device, RenderingResources& rr) {
 void FinPass::destory(const Device&, RenderingResources& rr) {
     setPrepared(false);
     clearReleaseTexs();
+    m_fb_cache.clear();
+    m_fb_cache_extent = {};
     if (m_desc.vertex_buf) rr.vertex_buf->unallocateSubRef(m_desc.vertex_buf);
     m_desc.vertex_buf = {};
     m_msaa_color = {};

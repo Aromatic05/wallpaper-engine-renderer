@@ -77,6 +77,7 @@ public:
         // pipeline
         VkClearValue       clear_value;
         VkClearValue       depth_clear_value;
+        VkAttachmentLoadOp color_load_op { VK_ATTACHMENT_LOAD_OP_LOAD };
         bool               blending { false };
         bool               model_pass { false };
         bool               depth_test { false };

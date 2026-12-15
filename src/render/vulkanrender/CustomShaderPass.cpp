@@ -246,18 +246,37 @@ CreateRenderPass(const vvk::Device& device, VkFormat format, VkAttachmentLoadOp 
         .pDepthStencilAttachment = withDepth ? &depth_attachment_ref : nullptr,
     };
 
-    VkSubpassDependency dependency {
-        .srcSubpass = VK_SUBPASS_EXTERNAL,
-        .dstSubpass = 0,
-        .srcStageMask =
-            VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,
-        .dstStageMask  = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT |
-                         VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT,
-        .srcAccessMask = {},
-        .dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_READ_BIT |
-                         VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT |
-                         VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT |
-                         VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
+    std::array<VkSubpassDependency, 2> dependencies {
+        VkSubpassDependency {
+            .srcSubpass = VK_SUBPASS_EXTERNAL,
+            .dstSubpass = 0,
+            .srcStageMask = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT |
+                            VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT |
+                            VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,
+            .dstStageMask  = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT |
+                             VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT,
+            .srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT |
+                             VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
+            .dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_READ_BIT |
+                             VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT |
+                             VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT |
+                             VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
+        },
+        VkSubpassDependency {
+            .srcSubpass   = 0,
+            .dstSubpass   = VK_SUBPASS_EXTERNAL,
+            .srcStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT |
+                            VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,
+            .dstStageMask = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT |
+                            VK_PIPELINE_STAGE_TRANSFER_BIT |
+                            VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+            .srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT |
+                             VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
+            .dstAccessMask = VK_ACCESS_SHADER_READ_BIT |
+                             VK_ACCESS_TRANSFER_READ_BIT |
+                             VK_ACCESS_COLOR_ATTACHMENT_READ_BIT |
+                             VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+        },
     };
 
     VkRenderPassCreateInfo creatinfo {
@@ -266,8 +285,8 @@ CreateRenderPass(const vvk::Device& device, VkFormat format, VkAttachmentLoadOp 
         .pAttachments    = attachments.data(),
         .subpassCount    = 1,
         .pSubpasses      = &subpass,
-        .dependencyCount = 1,
-        .pDependencies   = &dependency,
+        .dependencyCount = static_cast<uint32_t>(dependencies.size()),
+        .pDependencies   = dependencies.data(),
     };
     vvk::RenderPass pass;
     if (auto res = device.CreateRenderPass(creatinfo, pass); res == VK_SUCCESS) {
@@ -603,6 +622,13 @@ CustomShaderRenderState BuildCustomShaderRenderState(
     SetAttachmentLoadOp(blend_mode, writes_alpha, state.color_load_op);
     ApplyModelPassDesc(material, desc, state.color_load_op);
     ApplyExplicitClearPolicy(desc, material, state.color_load_op);
+    if (desc.output != wallpaper::SpecTex_Default &&
+        state.color_load_op == VK_ATTACHMENT_LOAD_OP_DONT_CARE) {
+        // Offscreen render targets may be aliased across non-overlapping effect chains. Fast-clear
+        // to transparent black instead of DONT_CARE so non-fullscreen or puppet-deformed meshes
+        // never inherit stale pixels from an earlier layer that shared the same physical image.
+        state.color_load_op = VK_ATTACHMENT_LOAD_OP_CLEAR;
+    }
     LogForcedAlphaPolicy(desc, material, camera_name, writes_alpha, color_mask);
     if (WallpaperDebugLayerEnabled(desc.layer_id)) {
         std::ostringstream textures_oss;
@@ -1028,7 +1054,8 @@ void CustomShaderPass::prepare(Scene& scene, const Device& device, RenderingReso
         }
     }
     {
-        auto render_state = BuildCustomShaderRenderState(*mesh.Material(), m_desc);
+        auto render_state   = BuildCustomShaderRenderState(*mesh.Material(), m_desc);
+        m_desc.color_load_op = render_state.color_load_op;
         auto opt = CreateRenderPass(device.handle(),
                                     VK_FORMAT_R8G8B8A8_UNORM,
                                     render_state.color_load_op,
@@ -1320,8 +1347,10 @@ void CustomShaderPass::prepare(Scene& scene, const Device& device, RenderingReso
     }
 
     {
+        const bool transparent_offscreen_clear =
+            m_desc.clear_before_draw || m_desc.output != wallpaper::SpecTex_Default;
         m_desc.clear_value =
-            BuildCustomShaderClearValue(scene, *mesh.Material(), m_desc.clear_before_draw);
+            BuildCustomShaderClearValue(scene, *mesh.Material(), transparent_offscreen_clear);
     }
     setPrepared();
 }
@@ -1672,15 +1701,26 @@ void CustomShaderPass::execute(const Device& device, RenderingResources& rr) {
 
     if (m_desc.update_op) m_desc.update_op();
 
-    auto&                   cmd    = rr.command;
-    auto&                   outext = m_desc.vk_output.extent;
-    VkImageSubresourceRange base_srang {
-        .aspectMask     = VK_IMAGE_ASPECT_COLOR_BIT,
-        .baseMipLevel   = 0,
-        .levelCount     = VK_REMAINING_ARRAY_LAYERS,
-        .baseArrayLayer = 0,
-        .layerCount     = VK_REMAINING_MIP_LEVELS,
-    };
+    auto& cmd    = rr.command;
+    auto& outext = m_desc.vk_output.extent;
+
+    // Collect all descriptor bindings up front so we can issue a single batched
+    // vkCmdPushDescriptorSetKHR call and detect whether this pass samples its own output image
+    // (which requires ending any coalesced render pass first).
+    constexpr usize kInlineDescCap = 16;
+    std::array<VkDescriptorImageInfo, kInlineDescCap> inline_img_infos;
+    std::array<VkWriteDescriptorSet, kInlineDescCap + 1> inline_writes;
+    std::vector<VkDescriptorImageInfo> heap_img_infos;
+    std::vector<VkWriteDescriptorSet>  heap_writes;
+    const bool use_heap_desc = m_desc.vk_textures.size() > kInlineDescCap;
+    if (use_heap_desc) {
+        heap_img_infos.reserve(m_desc.vk_textures.size());
+        heap_writes.reserve(m_desc.vk_textures.size() + 1);
+    }
+    usize img_count          = 0;
+    usize write_count        = 0;
+    bool  samples_own_output = false;
+
     for (usize i = 0; i < m_desc.vk_textures.size(); i++) {
         auto& slot    = m_desc.vk_textures[i];
         int   binding = m_desc.vk_tex_binding[i];
@@ -1697,45 +1737,39 @@ void CustomShaderPass::execute(const Device& device, RenderingResources& rr) {
         } else {
             img = slot.getActive();
         }
+        if (img.handle == m_desc.vk_output.handle) {
+            samples_own_output = true;
+        }
         VkDescriptorImageInfo desc_img { img.sampler,
                                          img.view,
                                          VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
-        VkWriteDescriptorSet  wset {
+        VkDescriptorImageInfo* img_ptr = nullptr;
+        if (use_heap_desc) {
+            heap_img_infos.push_back(desc_img);
+            img_ptr = &heap_img_infos.back();
+        } else {
+            inline_img_infos[img_count] = desc_img;
+            img_ptr                     = &inline_img_infos[img_count++];
+        }
+        VkWriteDescriptorSet wset {
             .sType           = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
             .pNext           = nullptr,
             .dstSet          = {},
             .dstBinding      = (uint32_t)binding,
             .descriptorCount = 1,
             .descriptorType  = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
-            .pImageInfo      = &desc_img,
+            .pImageInfo      = img_ptr,
         };
-        cmd.PushDescriptorSetKHR(VK_PIPELINE_BIND_POINT_GRAPHICS, *m_desc.pipeline.layout, 0, wset);
-
-        VkImageMemoryBarrier imb {
-            .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
-            .pNext = nullptr,
-            // Render-target inputs are often produced by the immediately previous pass in the
-            // same command buffer. That producer writes through the color-attachment path, not the
-            // fragment-shader read path, so the consumer must wait on color attachment writes
-            // before sampling. Without this, first-class text bridges can be drawn correctly by
-            // TextPass and still appear missing when their effect/composite pass samples the
-            // freshly written offscreen image.
-            .srcAccessMask    = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
-            .dstAccessMask    = VK_ACCESS_SHADER_READ_BIT,
-            .oldLayout        = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-            .newLayout        = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-            .image            = img.handle,
-            .subresourceRange = base_srang,
-        };
-
-        cmd.PipelineBarrier(VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
-                            VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
-                            VK_DEPENDENCY_BY_REGION_BIT,
-                            imb);
+        if (use_heap_desc) {
+            heap_writes.push_back(wset);
+        } else {
+            inline_writes[write_count++] = wset;
+        }
     }
 
+    VkDescriptorBufferInfo desc_buf {};
     if (m_desc.ubo_buf) {
-        VkDescriptorBufferInfo desc_buf {
+        desc_buf = VkDescriptorBufferInfo {
             rr.dyn_buf->gpuBuf(),
             m_desc.ubo_buf.offset,
             m_desc.ubo_buf.size,
@@ -1749,25 +1783,56 @@ void CustomShaderPass::execute(const Device& device, RenderingResources& rr) {
             .descriptorType  = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
             .pBufferInfo     = &desc_buf,
         };
-        cmd.PushDescriptorSetKHR(VK_PIPELINE_BIND_POINT_GRAPHICS, *m_desc.pipeline.layout, 0, wset);
+        if (use_heap_desc) {
+            heap_writes.push_back(wset);
+        } else {
+            inline_writes[write_count++] = wset;
+        }
     }
 
-    m_desc.depth_clear_value.depthStencil = { 1.0f, 0 };
-    std::array<VkClearValue, 2> clear_values { m_desc.clear_value, m_desc.depth_clear_value };
-    VkRenderPassBeginInfo       pass_begin_info {
-        .sType       = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO,
-        .pNext       = nullptr,
-        .renderPass  = *m_desc.pipeline.pass,
-        .framebuffer = *m_desc.fb,
-        .renderArea =
-            VkRect2D {
-                .offset = { 0, 0 },
-                .extent = { outext.width, outext.height },
-            },
-        .clearValueCount = m_desc.model_pass ? 2u : 1u,
-        .pClearValues    = clear_values.data(),
-    };
-    cmd.BeginRenderPass(pass_begin_info, VK_SUBPASS_CONTENTS_INLINE);
+    const bool can_continue_render_pass = ! m_desc.model_pass &&
+                                          m_desc.color_load_op != VK_ATTACHMENT_LOAD_OP_CLEAR &&
+                                          ! samples_own_output &&
+                                          rr.active_render_pass_view == m_desc.vk_output.view &&
+                                          rr.active_render_pass_image == m_desc.vk_output.handle;
+
+    if (! can_continue_render_pass) {
+        rr.endActiveRenderPass();
+
+        m_desc.depth_clear_value.depthStencil = { 1.0f, 0 };
+        std::array<VkClearValue, 2> clear_values { m_desc.clear_value, m_desc.depth_clear_value };
+        VkRenderPassBeginInfo       pass_begin_info {
+            .sType       = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO,
+            .pNext       = nullptr,
+            .renderPass  = *m_desc.pipeline.pass,
+            .framebuffer = *m_desc.fb,
+            .renderArea =
+                VkRect2D {
+                    .offset = { 0, 0 },
+                    .extent = { outext.width, outext.height },
+                },
+            .clearValueCount = m_desc.model_pass ? 2u : 1u,
+            .pClearValues    = clear_values.data(),
+        };
+        cmd.BeginRenderPass(pass_begin_info, VK_SUBPASS_CONTENTS_INLINE);
+        if (! m_desc.model_pass) {
+            rr.active_render_pass_view  = m_desc.vk_output.view;
+            rr.active_render_pass_image = m_desc.vk_output.handle;
+        }
+    }
+
+    if (use_heap_desc) {
+        if (! heap_writes.empty()) {
+            cmd.PushDescriptorSetKHR(
+                VK_PIPELINE_BIND_POINT_GRAPHICS, *m_desc.pipeline.layout, 0, heap_writes);
+        }
+    } else if (write_count > 0) {
+        cmd.PushDescriptorSetKHR(VK_PIPELINE_BIND_POINT_GRAPHICS,
+                                 *m_desc.pipeline.layout,
+                                 0,
+                                 std::span<const VkWriteDescriptorSet>(inline_writes.data(),
+                                                                       write_count));
+    }
 
     cmd.BindPipeline(VK_PIPELINE_BIND_POINT_GRAPHICS, *m_desc.pipeline.handle);
     VkViewport viewport {
@@ -1815,7 +1880,9 @@ void CustomShaderPass::execute(const Device& device, RenderingResources& rr) {
         cmd.Draw(m_desc.draw_count, 1, 0, 0);
     }
 
-    cmd.EndRenderPass();
+    if (m_desc.model_pass) {
+        cmd.EndRenderPass();
+    }
     // Temporary render targets may only be returned to TextureCache after the pass has actually
     // consumed them in the recorded frame. Releasing during prepare/resource-refresh is unsafe:
     // all passes are prepared before any pass executes, so a later pass can accidentally bind a
