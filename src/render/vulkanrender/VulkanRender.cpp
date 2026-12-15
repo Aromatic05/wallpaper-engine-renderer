@@ -35,6 +35,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <thread>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -251,6 +252,7 @@ struct VulkanRender::Impl {
     void UpdateCameraFillMode(Scene&, wallpaper::FillMode);
 
     bool initRes();
+    bool waitPendingSwapchainFrame();
     void drawFrameSwapchain();
     void drawFrameOffscreen();
     bool captureOffscreenFrameToPng(const ImageParameters& image, std::string_view output_path,
@@ -282,6 +284,7 @@ struct VulkanRender::Impl {
     bool                            m_with_surface { false };
     bool                            m_inited { false };
     bool                            m_pass_loaded { false };
+    bool                            m_swapchain_frame_inflight { false };
     bool                            m_device_faulted { false };
     bool                            m_device_fault_log_emitted { false };
     VkSampleCountFlagBits           m_final_output_sample_count { VK_SAMPLE_COUNT_1_BIT };
@@ -669,14 +672,16 @@ bool VulkanRender::Impl::initRes() {
     */
 
     m_vertex_buf = std::make_unique<StagingBuffer>(*m_device,
-                                                   2 * 1024 * 1024,
+                                                   512 * 1024,
                                                    VK_BUFFER_USAGE_VERTEX_BUFFER_BIT |
-                                                       VK_BUFFER_USAGE_INDEX_BUFFER_BIT);
+                                                       VK_BUFFER_USAGE_INDEX_BUFFER_BIT,
+                                                   /*prefer_direct_uma=*/true);
     m_dyn_buf    = std::make_unique<StagingBuffer>(*m_device,
-                                                   2 * 1024 * 1024,
+                                                   512 * 1024,
                                                    VK_BUFFER_USAGE_VERTEX_BUFFER_BIT |
                                                        VK_BUFFER_USAGE_INDEX_BUFFER_BIT |
-                                                       VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT);
+                                                       VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT,
+                                                   /*prefer_direct_uma=*/true);
     if (! m_vertex_buf->allocate()) return false;
     if (! m_dyn_buf->allocate()) return false;
     {
@@ -731,8 +736,9 @@ void VulkanRender::Impl::abandonDeviceOwnedResourcesAfterFault() {
     (void)m_ex_swapchain.release();
     (void)m_device.release();
     m_instance.Abandon();
-    m_inited      = false;
-    m_pass_loaded = false;
+    m_inited                   = false;
+    m_pass_loaded              = false;
+    m_swapchain_frame_inflight = false;
 }
 
 void VulkanRender::Impl::destroy() {
@@ -746,6 +752,7 @@ void VulkanRender::Impl::destroy() {
             abandonDeviceOwnedResourcesAfterFault();
             return;
         }
+        m_swapchain_frame_inflight = false;
 
         // res
         for (auto& p : m_passes) {
@@ -796,9 +803,45 @@ void VulkanRender::Impl::DestroyRenderingResource(RenderingResources& rr) {}
 
 // VulkanExSwapchain* VulkanRender::exSwapchain() const { return m_ex_swapchain.get(); }
 
+bool VulkanRender::Impl::waitPendingSwapchainFrame() {
+    if (! m_swapchain_frame_inflight) return true;
+    RenderingResources& rr = m_rendering_resources;
+#if defined(_WIN32)
+    // Intel Windows Vulkan drivers busy-spin a CPU core inside blocking vkWaitForFences.
+    // Poll vkGetFenceStatus with short 1ms sleeps first so GPU-bound scenes stay cool on CPU.
+    VkResult status = rr.fence_frame.GetStatus();
+    if (status == VK_NOT_READY) {
+        constexpr int kMaxSleepPolls = 100;
+        for (int i = 0; i < kMaxSleepPolls; ++i) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            status = rr.fence_frame.GetStatus();
+            if (status != VK_NOT_READY) break;
+        }
+    }
+    if (status == VK_NOT_READY) {
+        status = rr.fence_frame.Wait(vk_wait_time);
+    }
+    if (! checkVkResult(status, "wait pending swapchain frame fence")) {
+        m_swapchain_frame_inflight = false;
+        return false;
+    }
+#else
+    if (! checkVkResult(rr.fence_frame.Wait(vk_wait_time), "wait pending swapchain frame fence")) {
+        m_swapchain_frame_inflight = false;
+        return false;
+    }
+#endif
+    m_swapchain_frame_inflight = false;
+    if (m_device) {
+        m_device->tex_cache().RetireCompletedUploads();
+    }
+    return checkVkResult(rr.fence_frame.Reset(), "reset pending swapchain frame fence");
+}
+
 void VulkanRender::Impl::drawFrame(Scene& scene) {
     if (m_device_faulted) return;
     if (! (m_inited && m_pass_loaded)) return;
+    if (! waitPendingSwapchainFrame()) return;
 
     // The QuickJS host records getVideoTexture().play()/pause() decisions on Scene before the
     // renderer polls GStreamer. Applying them here keeps hidden authored videos from decoding
@@ -841,6 +884,7 @@ void VulkanRender::Impl::setPaused(bool paused) {
 
 void VulkanRender::Impl::refreshImportedTextures(Scene& scene) {
     if (! m_device) return;
+    if (! waitPendingSwapchainFrame()) return;
 
     for (const auto& key : scene.dirtyImportedTextureKeys) {
         scene.DropParsedImageCache(key);
@@ -998,7 +1042,11 @@ void VulkanRender::Impl::drawFrameSwapchain() {
             p->execute(*m_device, rr);
         }
     }
+    rr.endActiveRenderPass();
     if (! checkVkResult(rr.command.End(), "end swapchain frame command buffer")) return;
+
+    m_vertex_buf->flushDirectWrites();
+    m_dyn_buf->flushDirectWrites();
 
     VkPipelineStageFlags wait_dst_stage = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
     VkSubmitInfo         sub_info {
@@ -1016,6 +1064,7 @@ void VulkanRender::Impl::drawFrameSwapchain() {
     if (! checkVkResult(m_device->present_queue().handle.Submit(sub_info, *rr.fence_frame),
                         "submit swapchain frame"))
         return;
+    m_swapchain_frame_inflight = true;
     VkPresentInfoKHR present_info {
         .sType              = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR,
         .pNext              = nullptr,
@@ -1028,10 +1077,6 @@ void VulkanRender::Impl::drawFrameSwapchain() {
     if (! checkVkResult(m_device->present_queue().handle.Present(present_info),
                         "present swapchain frame"))
         return;
-
-    if (! checkVkResult(rr.fence_frame.Wait(vk_wait_time), "wait swapchain frame fence")) return;
-    m_device->tex_cache().RetireCompletedUploads();
-    if (! checkVkResult(rr.fence_frame.Reset(), "reset swapchain frame fence")) return;
 }
 void VulkanRender::Impl::drawFrameOffscreen() {
     ++m_offscreen_frame_index;
@@ -1066,8 +1111,12 @@ void VulkanRender::Impl::drawFrameOffscreen() {
             p->execute(*m_device, rr);
         }
     }
+    rr.endActiveRenderPass();
 
     if (! checkVkResult(rr.command.End(), "end offscreen frame command buffer")) return;
+
+    m_vertex_buf->flushDirectWrites();
+    m_dyn_buf->flushDirectWrites();
 
     VkSubmitInfo sub_info {
         .sType              = VK_STRUCTURE_TYPE_SUBMIT_INFO,
@@ -1474,6 +1523,26 @@ void VulkanRender::Impl::setRenderTargetSize(Scene& scene, rg::RenderGraph& rg) 
             // logical extent. Only text-owned runtime targets intentionally diverge these values.
             rt.mapWidth  = rt.width;
             rt.mapHeight = rt.height;
+        } else if (! rt.bind.enable && rt.allowReuse && ! rt.depthCompare &&
+                   item.first != "_rt_shadowAtlas" && ext.width >= 256 && ext.height >= 256 &&
+                   rt.width > 0 && rt.height > 0 &&
+                   (rt.width > static_cast<i32>(ext.width) ||
+                    rt.height > static_cast<i32>(ext.height))) {
+            // Transient offscreen effect targets authored at 4K/1440p do not need to supersample
+            // beyond the physical display extent. Uniformly capping them to the output resolution
+            // preserves aspect ratio and UV mapping, cuts fragment shading by 2x-4x, and lets them
+            // share the display-sized TextureCache aliasing pool.
+            const double sx    = static_cast<double>(ext.width) / static_cast<double>(rt.width);
+            const double sy    = static_cast<double>(ext.height) / static_cast<double>(rt.height);
+            const double scale = std::min(sx, sy);
+            const i32    content_w = rt.ContentWidth();
+            const i32    content_h = rt.ContentHeight();
+            rt.width  = std::max<i32>(2, static_cast<i32>(std::lround(rt.width * scale)));
+            rt.height = std::max<i32>(2, static_cast<i32>(std::lround(rt.height * scale)));
+            rt.mapWidth =
+                std::max<i32>(1, static_cast<i32>(std::lround(content_w * scale)));
+            rt.mapHeight =
+                std::max<i32>(1, static_cast<i32>(std::lround(content_h * scale)));
         }
     }
     for (auto& item : scene.renderTargets) {
@@ -1645,6 +1714,7 @@ void VulkanRender::Impl::clearLastRenderGraph(bool clear_scene_caches) {
         // renderer instead of turning a recoverable backend replacement into a process crash.
         return;
     }
+    if (! waitPendingSwapchainFrame()) return;
 
     // A topology rebuild invalidates the compiled pass list and the backing mesh buffers that were
     // uploaded for the previous graph. Reallocating those buffers keeps the full rebuild path
@@ -1744,6 +1814,7 @@ void VulkanRender::Impl::compileRenderGraph(Scene& scene, rg::RenderGraph& rg,
                                             bool refresh_resources_only) {
     if (m_device_faulted) return;
     if (! m_inited) return;
+    if (! waitPendingSwapchainFrame()) return;
     m_pass_loaded                 = false;
     const bool had_resident_graph = ! m_compiled_pass_refs.empty();
 
@@ -1919,19 +1990,30 @@ void VulkanRender::Impl::compileRenderGraph(Scene& scene, rg::RenderGraph& rg,
     std::size_t deferred_count            = 0;
     std::size_t deferred_waiting_count    = 0;
     std::size_t already_prepared_count    = 0;
+    const bool enable_compile_time_rt_aliasing =
+        ! had_resident_graph && ! refresh_resources_only;
+    std::vector<std::vector<std::string>> compile_release_keys;
+    if (enable_compile_time_rt_aliasing) {
+        compile_release_keys = rg.getCompileTimeReleaseKeys(nodes);
+    }
+
     // CopyPass is a lightweight graph-residency pass, not a heavy shader pass: it registers
     // dynamic copy render targets such as `_rt_default_*_copy` in Scene::renderTargets and binds
     // their TextureCache images. Reused shader passes can legitimately sample those copy targets
     // during the same topology compile, so deferring CopyPass creation lets refreshed passes see a
-    // missing input and black out the frame. Prepare copy dependencies up front, then keep the
-    // expensive shader/image passes on the deferred residency queue.
-    for (size_t pass_index = 0; pass_index < m_passes.size(); ++pass_index) {
-        auto* p = m_passes[pass_index];
-        if (p == nullptr || p->prepared()) continue;
-        if (dynamic_cast<CopyPass*>(p) == nullptr) continue;
-        p->prepare(scene, *m_device, m_rendering_resources);
-        dependency_prepared_count++;
+    // missing input and black out the frame. Prepare copy dependencies up front when reusing a
+    // resident graph; on initial compile every pass prepares in topological order so transient
+    // render targets can be aliased across non-overlapping effect chains.
+    if (! enable_compile_time_rt_aliasing) {
+        for (size_t pass_index = 0; pass_index < m_passes.size(); ++pass_index) {
+            auto* p = m_passes[pass_index];
+            if (p == nullptr || p->prepared()) continue;
+            if (dynamic_cast<CopyPass*>(p) == nullptr) continue;
+            p->prepare(scene, *m_device, m_rendering_resources);
+            dependency_prepared_count++;
+        }
     }
+    std::size_t compile_aliased_releases = 0;
     for (size_t pass_index = 0; pass_index < m_passes.size(); ++pass_index) {
         auto* p = m_passes[pass_index];
         if (p != nullptr && reused_passes.count(p) != 0 && p->prepared()) {
@@ -1961,22 +2043,41 @@ void VulkanRender::Impl::compileRenderGraph(Scene& scene, rg::RenderGraph& rg,
             } else {
                 p->prepare(scene, *m_device, m_rendering_resources);
                 prepared_count++;
+                if (enable_compile_time_rt_aliasing && pass_index >= 1 &&
+                    pass_index <= nodes.size()) {
+                    for (const auto& rel_key : compile_release_keys[pass_index - 1]) {
+                        if (rel_key == SpecTex_Default ||
+                            rel_key == WE_MIP_MAPPED_FRAME_BUFFER ||
+                            rel_key == "_rt_shadowAtlas") {
+                            continue;
+                        }
+                        auto rt_it = scene.renderTargets.find(rel_key);
+                        if (rt_it != scene.renderTargets.end() && rt_it->second.allowReuse) {
+                            m_device->tex_cache().MarkShareReady(rel_key);
+                            compile_aliased_releases++;
+                        }
+                    }
+                }
             }
         } else if (p != nullptr) {
             already_prepared_count++;
         }
     }
 
-    LOG_VERBOSE("RenderGraphCompileSummary: total=%zu reused-refreshed=%zu refreshed=%zu "
-                "prepared=%zu dependency-prepared=%zu deferred=%zu already-prepared=%zu mode=%s",
-                m_passes.size(),
-                reused_refreshed_count,
-                refreshed_count,
-                prepared_count,
-                dependency_prepared_count,
-                deferred_count,
-                already_prepared_count,
-                refresh_resources_only ? "resources" : "topology");
+    LOG_INFO("RenderGraphCompileSummary: total=%zu reused-refreshed=%zu refreshed=%zu "
+             "prepared=%zu dependency-prepared=%zu deferred=%zu already-prepared=%zu "
+             "compile-rt-releases=%zu tex-cache-images=%zu tex-cache-mb=%.2f mode=%s",
+             m_passes.size(),
+             reused_refreshed_count,
+             refreshed_count,
+             prepared_count,
+             dependency_prepared_count,
+             deferred_count,
+             already_prepared_count,
+             compile_aliased_releases,
+             m_device->tex_cache().GetTrackedImageCount(),
+             static_cast<double>(m_device->tex_cache().GetTrackedBytes()) / (1024.0 * 1024.0),
+             refresh_resources_only ? "resources" : "topology");
     if (deferred_count > 0) {
         m_device->tex_cache().BeginDeferredGraphActivation();
         LOG_VERBOSE("RenderGraphDeferredPrepareQueued: count=%zu max-passes-per-frame=%zu "

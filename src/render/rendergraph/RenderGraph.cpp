@@ -273,3 +273,54 @@ std::vector<std::vector<TexNode*>> RenderGraph::getLastReadTexs(std::span<const 
     });
     return res; 
 }
+
+std::vector<std::vector<std::string>>
+RenderGraph::getCompileTimeReleaseKeys(std::span<const NodeID> nodes) const {
+    struct Lifetime {
+        size_t first_pass { 0 };
+        size_t last_pass { 0 };
+        bool   first_is_write { false };
+        bool   has_write { false };
+    };
+    std::unordered_map<std::string, Lifetime> lifetimes;
+    for (size_t i = 0; i < nodes.size(); ++i) {
+        const NodeID pass_id = nodes[i];
+        // Inspect reads before writes so a self-reading feedback target marks first_is_write=false.
+        for (const NodeID in_id : m_dg.GetNodeIn(pass_id)) {
+            const auto* tex = getTexNode(in_id);
+            if (tex == nullptr || tex->type() != TexNode::TexType::Temp || tex->key().empty()) {
+                continue;
+            }
+            const std::string key(tex->key());
+            auto              it = lifetimes.find(key);
+            if (it == lifetimes.end()) {
+                lifetimes.emplace(key, Lifetime { i, i, false, false });
+            } else {
+                it->second.last_pass = std::max(it->second.last_pass, i);
+            }
+        }
+        for (const NodeID out_id : m_dg.GetNodeOut(pass_id)) {
+            const auto* tex = getTexNode(out_id);
+            if (tex == nullptr || tex->type() != TexNode::TexType::Temp || tex->key().empty()) {
+                continue;
+            }
+            const std::string key(tex->key());
+            auto              it = lifetimes.find(key);
+            if (it == lifetimes.end()) {
+                lifetimes.emplace(key, Lifetime { i, i, true, true });
+            } else {
+                it->second.last_pass = std::max(it->second.last_pass, i);
+                it->second.has_write = true;
+            }
+        }
+    }
+
+    std::vector<std::vector<std::string>> release_at(nodes.size());
+    for (const auto& [key, life] : lifetimes) {
+        if (! life.first_is_write || ! life.has_write) continue;
+        if (life.last_pass < release_at.size()) {
+            release_at[life.last_pass].push_back(key);
+        }
+    }
+    return release_at;
+}

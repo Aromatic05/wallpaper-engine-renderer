@@ -8,6 +8,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -272,12 +273,53 @@ static std::string DxcErrorText(IDxcResult* result) {
     return std::string(errors->GetStringPointer(), errors->GetStringLength());
 }
 
+static HRESULT InvokeDxcCreateInstance(REFCLSID rclsid, REFIID riid, LPVOID* ppv) {
+#if defined(_WIN32)
+    static std::once_flag       s_once;
+    static DxcCreateInstanceProc s_create_instance = nullptr;
+    std::call_once(s_once, []() {
+        HMODULE mod = nullptr;
+        HMODULE self_mod = nullptr;
+        if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                                   GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                               reinterpret_cast<LPCWSTR>(&InvokeDxcCreateInstance),
+                               &self_mod) &&
+            self_mod != nullptr) {
+            wchar_t module_path[MAX_PATH] {};
+            const DWORD len = GetModuleFileNameW(self_mod, module_path, MAX_PATH);
+            if (len > 0 && len < MAX_PATH) {
+                std::wstring dir(module_path, len);
+                const auto   slash = dir.find_last_of(L"\\/");
+                if (slash != std::wstring::npos) {
+                    const std::wstring candidate = dir.substr(0, slash + 1) + L"dxcompiler.dll";
+                    mod = LoadLibraryExW(candidate.c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
+                }
+            }
+        }
+        if (mod == nullptr) {
+            mod = LoadLibraryW(L"dxcompiler.dll");
+        }
+        if (mod != nullptr) {
+            s_create_instance = reinterpret_cast<DxcCreateInstanceProc>(
+                GetProcAddress(mod, "DxcCreateInstance"));
+        } else {
+            LOG_ERROR("dxc: failed to dynamically load dxcompiler.dll (err=%lu)",
+                      static_cast<unsigned long>(GetLastError()));
+        }
+    });
+    if (s_create_instance == nullptr) return E_FAIL;
+    return s_create_instance(rclsid, riid, ppv);
+#else
+    return DxcCreateInstance(rclsid, riid, ppv);
+#endif
+}
+
 bool wallpaper::vulkan::PreprocessShaderSourceWithDxc(const std::string& src,
                                                       const ShaderCompOpt& opt,
                                                       std::string& out,
                                                       std::string_view debug_name) {
     CComPtr<IDxcCompiler3> compiler;
-    if (! DxcSucceeded(DxcCreateInstance(CLSID_DxcCompiler, IID_PPV_ARGS(&compiler)),
+    if (! DxcSucceeded(InvokeDxcCreateInstance(CLSID_DxcCompiler, IID_PPV_ARGS(&compiler)),
                        "create-preprocess-compiler")) {
         return false;
     }
@@ -342,11 +384,11 @@ static bool CompileShaderUnitWithDxc(const ShaderCompUnit& unit,
                                      Uni_ShaderSpv& spv) {
     CComPtr<IDxcUtils>     utils;
     CComPtr<IDxcCompiler3> compiler;
-    if (! DxcSucceeded(DxcCreateInstance(CLSID_DxcUtils, IID_PPV_ARGS(&utils)),
+    if (! DxcSucceeded(InvokeDxcCreateInstance(CLSID_DxcUtils, IID_PPV_ARGS(&utils)),
                        "create-utils")) {
         return false;
     }
-    if (! DxcSucceeded(DxcCreateInstance(CLSID_DxcCompiler, IID_PPV_ARGS(&compiler)),
+    if (! DxcSucceeded(InvokeDxcCreateInstance(CLSID_DxcCompiler, IID_PPV_ARGS(&compiler)),
                        "create-compiler")) {
         return false;
     }

@@ -692,15 +692,39 @@ inline void RecordCopyImageData(std::span<const BufferParameters> in_bufs,
     }
 }
 
-bool CanReuseTextureSlots(const ImageSlots& existing, const Image& image) {
+usize ComputeBaseMipLevel(const Device& device, const Image& image, const Image::Slot& slot) {
+    if (image.header.isSprite || image.header.isVideoTexture || slot.mipmaps.size() <= 1) {
+        return 0;
+    }
+    const auto out_ext = device.out_extent();
+    if (out_ext.width < 256 || out_ext.height < 256) return 0;
+
+    usize base_mip = 0;
+    while (base_mip + 1 < slot.mipmaps.size()) {
+        const auto& next_mip = slot.mipmaps[base_mip + 1];
+        if (next_mip.width >= static_cast<i32>(out_ext.width) &&
+            next_mip.height >= static_cast<i32>(out_ext.height)) {
+            base_mip++;
+        } else {
+            break;
+        }
+    }
+    return base_mip;
+}
+
+bool CanReuseTextureSlots(const Device& device, const ImageSlots& existing, const Image& image) {
     if (existing.slots.size() != image.slots.size()) return false;
 
     for (usize i = 0; i < image.slots.size(); i++) {
         const auto& cached_slot = existing.slots[i];
-        const auto& next_slot = image.slots[i];
-        if (cached_slot.extent.width != static_cast<uint32_t>(next_slot.width) ||
-            cached_slot.extent.height != static_cast<uint32_t>(next_slot.height) ||
-            cached_slot.mipmap_level != next_slot.mipmaps.size()) {
+        const auto& next_slot   = image.slots[i];
+        if (next_slot.mipmaps.empty()) return false;
+        const usize base_mip    = ComputeBaseMipLevel(device, image, next_slot);
+        const auto& top_mip     = next_slot.mipmaps[base_mip];
+        const usize mip_count   = next_slot.mipmaps.size() - base_mip;
+        if (cached_slot.extent.width != static_cast<uint32_t>(top_mip.width) ||
+            cached_slot.extent.height != static_cast<uint32_t>(top_mip.height) ||
+            cached_slot.mipmap_level != mip_count) {
             return false;
         }
     }
@@ -715,14 +739,17 @@ BuildImageUploadJob(const Device& device, std::string_view key, const Image& ima
 
     const auto& image_slot = image.slots[slot_index];
     const auto& gpu_slot   = slots.slots[slot_index];
+    const usize base_mip   = ComputeBaseMipLevel(device, image, image_slot);
+    const usize mip_count  = image_slot.mipmaps.size() - base_mip;
     TextureCachePendingImageUpload upload;
     upload.key        = std::string(key);
     upload.image      = ImageParameters(gpu_slot);
     upload.old_layout = old_layout;
-    upload.stage_bufs.reserve(image_slot.mipmaps.size());
-    upload.extents.reserve(image_slot.mipmaps.size());
+    upload.stage_bufs.reserve(mip_count);
+    upload.extents.reserve(mip_count);
 
-    for (const auto& mipmap : image_slot.mipmaps) {
+    for (usize m = base_mip; m < image_slot.mipmaps.size(); ++m) {
+        const auto&         mipmap = image_slot.mipmaps[m];
         VmaBufferParameters buf;
         if (!CreateStagingBuffer(device.vma_allocator(), static_cast<u32>(mipmap.size), buf)) {
             return std::nullopt;
@@ -766,13 +793,15 @@ bool CreateImageSlotForTexture(const Device& device, const Image& image, usize s
                                VmaImageParameters& image_paras) {
     if (slot_index >= image.slots.size()) return false;
 
-    const auto& sam = image.header.sample;
+    const auto& sam        = image.header.sample;
     const auto& image_slot = image.slots[slot_index];
-    const auto  mipmap_levels = image_slot.mipmaps.size();
 
     if (image_slot.width <= 0 || image_slot.height <= 0 || image_slot.mipmaps.empty()) {
         return false;
     }
+    const usize base_mip      = ComputeBaseMipLevel(device, image, image_slot);
+    const auto  mipmap_levels = image_slot.mipmaps.size() - base_mip;
+    const auto& top_mip       = image_slot.mipmaps[base_mip];
     VkSamplerCreateInfo sampler_info {
         .sType                   = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO,
         .pNext                   = nullptr,
@@ -792,7 +821,7 @@ bool CreateImageSlotForTexture(const Device& device, const Image& image, usize s
         .unnormalizedCoordinates = (false),
     };
     VkFormat   format = ToVkType(image.header.format);
-    VkExtent3D ext { (u32)image_slot.width, (u32)image_slot.height, 1 };
+    VkExtent3D ext { (u32)top_mip.width, (u32)top_mip.height, 1 };
 
     if (auto opt = CreateImage(device,
                                ext,
@@ -926,7 +955,7 @@ ImageSlotsRef TextureCache::CreateTex(Image& image) {
         }
 
         purgeQueuedWorkForKey(image.key);
-        if (CanReuseTextureSlots(cached, image) &&
+        if (CanReuseTextureSlots(m_device, cached, image) &&
             QueueImageDataUploads(m_device,
                                   image.key,
                                   image,
@@ -1070,7 +1099,7 @@ TextureCache::StageTexUploads(std::shared_ptr<Image> image,
 
         if (cached_revision != image->revision) {
             purgeQueuedWorkForKey(key);
-            if (CanReuseTextureSlots(cached_it->second, *image)) {
+            if (CanReuseTextureSlots(m_device, cached_it->second, *image)) {
                 StreamingTexUpload streaming;
                 streaming.image      = std::move(image);
                 streaming.old_layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;

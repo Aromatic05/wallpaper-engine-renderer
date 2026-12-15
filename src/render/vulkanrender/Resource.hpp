@@ -28,6 +28,19 @@ struct RenderingResources {
     // rely on them sharing one depth buffer per output target. Keeping that depth storage here makes
     // the behavior opt-in for model passes and leaves all legacy 2D render targets color-only.
     std::unordered_map<std::string, VmaImageParameters> model_depth_images;
+
+    // Consecutive 2D CustomShaderPass draws targeting the same image view without reading it back
+    // can stay inside a single VkRenderPass, avoiding per-layer load/store/resolve roundtrips.
+    VkImageView active_render_pass_view { VK_NULL_HANDLE };
+    VkImage     active_render_pass_image { VK_NULL_HANDLE };
+
+    void endActiveRenderPass() {
+        if (active_render_pass_view != VK_NULL_HANDLE) {
+            command.EndRenderPass();
+            active_render_pass_view  = VK_NULL_HANDLE;
+            active_render_pass_image = VK_NULL_HANDLE;
+        }
+    }
 };
 } // namespace vulkan
 } // namespace wallpaper

@@ -96,76 +96,105 @@ std::optional<TextVertexInputLayout> ResolveTextVertexInputLayout(
     return layout;
 }
 
+// Precompiled SPIR-V (Vulkan 1.0) for the built-in text glyph pass so warm startups never
+// need to load dxcompiler.dll just to compile the static text shader.
+static constexpr unsigned int k_text_vert_spv[377] = {
+    0x07230203u, 0x00010000u, 0x0008000bu, 0x0000002eu, 0x00000000u, 0x00020011u, 0x00000001u, 0x0006000bu,
+    0x00000001u, 0x4c534c47u, 0x6474732eu, 0x3035342eu, 0x00000000u, 0x0003000eu, 0x00000000u, 0x00000001u,
+    0x000a000fu, 0x00000000u, 0x00000004u, 0x6e69616du, 0x00000000u, 0x0000000du, 0x00000019u, 0x00000025u,
+    0x00000027u, 0x00000029u, 0x00030003u, 0x00000002u, 0x000001c2u, 0x00040005u, 0x00000004u, 0x6e69616du,
+    0x00000000u, 0x00060005u, 0x0000000bu, 0x505f6c67u, 0x65567265u, 0x78657472u, 0x00000000u, 0x00060006u,
+    0x0000000bu, 0x00000000u, 0x505f6c67u, 0x7469736fu, 0x006e6f69u, 0x00070006u, 0x0000000bu, 0x00000001u,
+    0x505f6c67u, 0x746e696fu, 0x657a6953u, 0x00000000u, 0x00070006u, 0x0000000bu, 0x00000002u, 0x435f6c67u,
+    0x4470696cu, 0x61747369u, 0x0065636eu, 0x00070006u, 0x0000000bu, 0x00000003u, 0x435f6c67u, 0x446c6c75u,
+    0x61747369u, 0x0065636eu, 0x00030005u, 0x0000000du, 0x00000000u, 0x00070005u, 0x00000011u, 0x74786554u,
+    0x66696e55u, 0x426d726fu, 0x6b636f6cu, 0x00000000u, 0x000a0006u, 0x00000011u, 0x00000000u, 0x6f4d5f67u,
+    0x566c6564u, 0x50776569u, 0x656a6f72u, 0x6f697463u, 0x74614d6eu, 0x00786972u, 0x00060006u, 0x00000011u,
+    0x00000001u, 0x6f435f67u, 0x34726f6cu, 0x00000000u, 0x00030005u, 0x00000013u, 0x00000000u, 0x00050005u,
+    0x00000019u, 0x6f505f61u, 0x69746973u, 0x00006e6fu, 0x00050005u, 0x00000025u, 0x65545f76u, 0x6f6f4378u,
+    0x00006472u, 0x00050005u, 0x00000027u, 0x65545f61u, 0x6f6f4378u, 0x00006472u, 0x00040005u, 0x00000029u,
+    0x6f435f76u, 0x00726f6cu, 0x00030047u, 0x0000000bu, 0x00000002u, 0x00050048u, 0x0000000bu, 0x00000000u,
+    0x0000000bu, 0x00000000u, 0x00050048u, 0x0000000bu, 0x00000001u, 0x0000000bu, 0x00000001u, 0x00050048u,
+    0x0000000bu, 0x00000002u, 0x0000000bu, 0x00000003u, 0x00050048u, 0x0000000bu, 0x00000003u, 0x0000000bu,
+    0x00000004u, 0x00030047u, 0x00000011u, 0x00000002u, 0x00040048u, 0x00000011u, 0x00000000u, 0x00000005u,
+    0x00050048u, 0x00000011u, 0x00000000u, 0x00000007u, 0x00000010u, 0x00050048u, 0x00000011u, 0x00000000u,
+    0x00000023u, 0x00000000u, 0x00050048u, 0x00000011u, 0x00000001u, 0x00000023u, 0x00000040u, 0x00040047u,
+    0x00000013u, 0x00000021u, 0x00000000u, 0x00040047u, 0x00000013u, 0x00000022u, 0x00000000u, 0x00040047u,
+    0x00000019u, 0x0000001eu, 0x00000000u, 0x00040047u, 0x00000025u, 0x0000001eu, 0x00000000u, 0x00040047u,
+    0x00000027u, 0x0000001eu, 0x00000001u, 0x00040047u, 0x00000029u, 0x0000001eu, 0x00000001u, 0x00020013u,
+    0x00000002u, 0x00030021u, 0x00000003u, 0x00000002u, 0x00030016u, 0x00000006u, 0x00000020u, 0x00040017u,
+    0x00000007u, 0x00000006u, 0x00000004u, 0x00040015u, 0x00000008u, 0x00000020u, 0x00000000u, 0x0004002bu,
+    0x00000008u, 0x00000009u, 0x00000001u, 0x0004001cu, 0x0000000au, 0x00000006u, 0x00000009u, 0x0006001eu,
+    0x0000000bu, 0x00000007u, 0x00000006u, 0x0000000au, 0x0000000au, 0x00040020u, 0x0000000cu, 0x00000003u,
+    0x0000000bu, 0x0004003bu, 0x0000000cu, 0x0000000du, 0x00000003u, 0x00040015u, 0x0000000eu, 0x00000020u,
+    0x00000001u, 0x0004002bu, 0x0000000eu, 0x0000000fu, 0x00000000u, 0x00040018u, 0x00000010u, 0x00000007u,
+    0x00000004u, 0x0004001eu, 0x00000011u, 0x00000010u, 0x00000007u, 0x00040020u, 0x00000012u, 0x00000002u,
+    0x00000011u, 0x0004003bu, 0x00000012u, 0x00000013u, 0x00000002u, 0x00040020u, 0x00000014u, 0x00000002u,
+    0x00000010u, 0x00040017u, 0x00000017u, 0x00000006u, 0x00000003u, 0x00040020u, 0x00000018u, 0x00000001u,
+    0x00000017u, 0x0004003bu, 0x00000018u, 0x00000019u, 0x00000001u, 0x0004002bu, 0x00000006u, 0x0000001bu,
+    0x3f800000u, 0x00040020u, 0x00000021u, 0x00000003u, 0x00000007u, 0x00040017u, 0x00000023u, 0x00000006u,
+    0x00000002u, 0x00040020u, 0x00000024u, 0x00000003u, 0x00000023u, 0x0004003bu, 0x00000024u, 0x00000025u,
+    0x00000003u, 0x00040020u, 0x00000026u, 0x00000001u, 0x00000023u, 0x0004003bu, 0x00000026u, 0x00000027u,
+    0x00000001u, 0x0004003bu, 0x00000021u, 0x00000029u, 0x00000003u, 0x0004002bu, 0x0000000eu, 0x0000002au,
+    0x00000001u, 0x00040020u, 0x0000002bu, 0x00000002u, 0x00000007u, 0x00050036u, 0x00000002u, 0x00000004u,
+    0x00000000u, 0x00000003u, 0x000200f8u, 0x00000005u, 0x00050041u, 0x00000014u, 0x00000015u, 0x00000013u,
+    0x0000000fu, 0x0004003du, 0x00000010u, 0x00000016u, 0x00000015u, 0x0004003du, 0x00000017u, 0x0000001au,
+    0x00000019u, 0x00050051u, 0x00000006u, 0x0000001cu, 0x0000001au, 0x00000000u, 0x00050051u, 0x00000006u,
+    0x0000001du, 0x0000001au, 0x00000001u, 0x00050051u, 0x00000006u, 0x0000001eu, 0x0000001au, 0x00000002u,
+    0x00070050u, 0x00000007u, 0x0000001fu, 0x0000001cu, 0x0000001du, 0x0000001eu, 0x0000001bu, 0x00050091u,
+    0x00000007u, 0x00000020u, 0x00000016u, 0x0000001fu, 0x00050041u, 0x00000021u, 0x00000022u, 0x0000000du,
+    0x0000000fu, 0x0003003eu, 0x00000022u, 0x00000020u, 0x0004003du, 0x00000023u, 0x00000028u, 0x00000027u,
+    0x0003003eu, 0x00000025u, 0x00000028u, 0x00050041u, 0x0000002bu, 0x0000002cu, 0x00000013u, 0x0000002au,
+    0x0004003du, 0x00000007u, 0x0000002du, 0x0000002cu, 0x0003003eu, 0x00000029u, 0x0000002du, 0x000100fdu,
+    0x00010038u,
+};
+
+static constexpr unsigned int k_text_frag_spv[247] = {
+    0x07230203u, 0x00010000u, 0x0008000bu, 0x00000027u, 0x00000000u, 0x00020011u, 0x00000001u, 0x0006000bu,
+    0x00000001u, 0x4c534c47u, 0x6474732eu, 0x3035342eu, 0x00000000u, 0x0003000eu, 0x00000000u, 0x00000001u,
+    0x0008000fu, 0x00000004u, 0x00000004u, 0x6e69616du, 0x00000000u, 0x00000010u, 0x00000018u, 0x0000001au,
+    0x00030010u, 0x00000004u, 0x00000007u, 0x00030003u, 0x00000002u, 0x000001c2u, 0x00040005u, 0x00000004u,
+    0x6e69616du, 0x00000000u, 0x00050005u, 0x00000008u, 0x65766f63u, 0x65676172u, 0x00000000u, 0x00050005u,
+    0x0000000cu, 0x65545f67u, 0x72757478u, 0x00003065u, 0x00050005u, 0x00000010u, 0x65545f76u, 0x6f6f4378u,
+    0x00006472u, 0x00050005u, 0x00000018u, 0x5f74756fu, 0x6f6c6f43u, 0x00000072u, 0x00040005u, 0x0000001au,
+    0x6f435f76u, 0x00726f6cu, 0x00040047u, 0x0000000cu, 0x00000021u, 0x00000001u, 0x00040047u, 0x0000000cu,
+    0x00000022u, 0x00000000u, 0x00040047u, 0x00000010u, 0x0000001eu, 0x00000000u, 0x00040047u, 0x00000018u,
+    0x0000001eu, 0x00000000u, 0x00040047u, 0x0000001au, 0x0000001eu, 0x00000001u, 0x00020013u, 0x00000002u,
+    0x00030021u, 0x00000003u, 0x00000002u, 0x00030016u, 0x00000006u, 0x00000020u, 0x00040020u, 0x00000007u,
+    0x00000007u, 0x00000006u, 0x00090019u, 0x00000009u, 0x00000006u, 0x00000001u, 0x00000000u, 0x00000000u,
+    0x00000000u, 0x00000001u, 0x00000000u, 0x0003001bu, 0x0000000au, 0x00000009u, 0x00040020u, 0x0000000bu,
+    0x00000000u, 0x0000000au, 0x0004003bu, 0x0000000bu, 0x0000000cu, 0x00000000u, 0x00040017u, 0x0000000eu,
+    0x00000006u, 0x00000002u, 0x00040020u, 0x0000000fu, 0x00000001u, 0x0000000eu, 0x0004003bu, 0x0000000fu,
+    0x00000010u, 0x00000001u, 0x00040017u, 0x00000012u, 0x00000006u, 0x00000004u, 0x00040015u, 0x00000014u,
+    0x00000020u, 0x00000000u, 0x0004002bu, 0x00000014u, 0x00000015u, 0x00000003u, 0x00040020u, 0x00000017u,
+    0x00000003u, 0x00000012u, 0x0004003bu, 0x00000017u, 0x00000018u, 0x00000003u, 0x00040020u, 0x00000019u,
+    0x00000001u, 0x00000012u, 0x0004003bu, 0x00000019u, 0x0000001au, 0x00000001u, 0x00040017u, 0x0000001bu,
+    0x00000006u, 0x00000003u, 0x00040020u, 0x0000001eu, 0x00000001u, 0x00000006u, 0x00050036u, 0x00000002u,
+    0x00000004u, 0x00000000u, 0x00000003u, 0x000200f8u, 0x00000005u, 0x0004003bu, 0x00000007u, 0x00000008u,
+    0x00000007u, 0x0004003du, 0x0000000au, 0x0000000du, 0x0000000cu, 0x0004003du, 0x0000000eu, 0x00000011u,
+    0x00000010u, 0x00050057u, 0x00000012u, 0x00000013u, 0x0000000du, 0x00000011u, 0x00050051u, 0x00000006u,
+    0x00000016u, 0x00000013u, 0x00000003u, 0x0003003eu, 0x00000008u, 0x00000016u, 0x0004003du, 0x00000012u,
+    0x0000001cu, 0x0000001au, 0x0008004fu, 0x0000001bu, 0x0000001du, 0x0000001cu, 0x0000001cu, 0x00000000u,
+    0x00000001u, 0x00000002u, 0x00050041u, 0x0000001eu, 0x0000001fu, 0x0000001au, 0x00000015u, 0x0004003du,
+    0x00000006u, 0x00000020u, 0x0000001fu, 0x0004003du, 0x00000006u, 0x00000021u, 0x00000008u, 0x00050085u,
+    0x00000006u, 0x00000022u, 0x00000020u, 0x00000021u, 0x00050051u, 0x00000006u, 0x00000023u, 0x0000001du,
+    0x00000000u, 0x00050051u, 0x00000006u, 0x00000024u, 0x0000001du, 0x00000001u, 0x00050051u, 0x00000006u,
+    0x00000025u, 0x0000001du, 0x00000002u, 0x00070050u, 0x00000012u, 0x00000026u, 0x00000023u, 0x00000024u,
+    0x00000025u, 0x00000022u, 0x0003003eu, 0x00000018u, 0x00000026u, 0x000100fdu, 0x00010038u,
+};
+
 std::optional<PreparedTextShaders> CompileTextShaders() {
-    static const char* kVertexSource = R"(
-[[vk::binding(0, 0)]] cbuffer TextUniformBlock {
-    column_major float4x4 g_ModelViewProjectionMatrix;
-    float4 g_Color4;
-};
-
-struct VSInput {
-    [[vk::location(0)]] float3 a_Position : A_POSITION;
-    [[vk::location(1)]] float2 a_TexCoord : A_TEXCOORD;
-};
-
-struct VSOutput {
-    float4 position : SV_Position;
-    [[vk::location(0)]] float2 v_TexCoord : TEXCOORD0;
-    [[vk::location(1)]] float4 v_Color : COLOR0;
-};
-
-VSOutput main_vs(VSInput input) {
-    VSOutput output;
-    output.position = mul(g_ModelViewProjectionMatrix, float4(input.a_Position, 1.0));
-    output.v_TexCoord = input.a_TexCoord;
-    output.v_Color = g_Color4;
-    return output;
-}
-)";
-
-    static const char* kFragmentSource = R"(
-[[vk::combinedImageSampler]][[vk::binding(1, 0)]] Texture2D<float4> g_Texture0;
-[[vk::combinedImageSampler]][[vk::binding(1, 0)]] SamplerState g_Texture0_ww_sampler;
-
-struct PSInput {
-    float4 position : SV_Position;
-    [[vk::location(0)]] float2 v_TexCoord : TEXCOORD0;
-    [[vk::location(1)]] float4 v_Color : COLOR0;
-};
-
-float4 main_ps(PSInput input) : SV_Target0 {
-    const float coverage = g_Texture0.Sample(g_Texture0_ww_sampler, input.v_TexCoord).a;
-    return float4(input.v_Color.rgb, input.v_Color.a * coverage);
-}
-)";
-
-    ShaderCompOpt options {};
-    options.target_env = ShaderTargetEnv::VULKAN_1_0;
-    options.auto_map_locations = false;
-    options.auto_map_bindings = false;
-
-    std::array<ShaderCompUnit, 2> units {
-        ShaderCompUnit {
-            .stage = wallpaper::ShaderType::VERTEX,
-            .source_language = ShaderSourceLanguage::HLSL,
-            .debug_name = "TextPass.vert",
-            .entry_point = "main_vs",
-            .src = kVertexSource,
-        },
-        ShaderCompUnit {
-            .stage = wallpaper::ShaderType::FRAGMENT,
-            .source_language = ShaderSourceLanguage::HLSL,
-            .debug_name = "TextPass.frag",
-            .entry_point = "main_ps",
-            .src = kFragmentSource,
-        },
-    };
-
     PreparedTextShaders prepared;
-    if (!CompileAndLinkShaderUnits(units, options, prepared.stages)) {
-        LOG_ERROR("TextPass: failed to compile dedicated text shaders");
-        return std::nullopt;
-    }
+    auto vs         = std::make_unique<ShaderSpv>();
+    vs->entry_point = "main";
+    vs->stage       = wallpaper::ShaderType::VERTEX;
+    vs->spirv.assign(std::begin(k_text_vert_spv), std::end(k_text_vert_spv));
+    auto fs         = std::make_unique<ShaderSpv>();
+    fs->entry_point = "main";
+    fs->stage       = wallpaper::ShaderType::FRAGMENT;
+    fs->spirv.assign(std::begin(k_text_frag_spv), std::end(k_text_frag_spv));
+    prepared.stages.push_back(std::move(vs));
+    prepared.stages.push_back(std::move(fs));
     return prepared;
 }
 
@@ -194,13 +223,26 @@ std::optional<vvk::RenderPass> CreateTextRenderPass(const vvk::Device& device,
         .colorAttachmentCount = 1,
         .pColorAttachments    = &color_ref,
     };
-    VkSubpassDependency dependency {
-        .srcSubpass    = VK_SUBPASS_EXTERNAL,
-        .dstSubpass    = 0,
-        .srcStageMask  = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
-        .dstStageMask  = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
-        .srcAccessMask = {},
-        .dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+    std::array<VkSubpassDependency, 2> dependencies {
+        VkSubpassDependency {
+            .srcSubpass    = VK_SUBPASS_EXTERNAL,
+            .dstSubpass    = 0,
+            .srcStageMask  = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT |
+                             VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+            .dstStageMask  = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+            .srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+            .dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_READ_BIT |
+                             VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+        },
+        VkSubpassDependency {
+            .srcSubpass    = 0,
+            .dstSubpass    = VK_SUBPASS_EXTERNAL,
+            .srcStageMask  = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+            .dstStageMask  = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT |
+                             VK_PIPELINE_STAGE_TRANSFER_BIT,
+            .srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+            .dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_TRANSFER_READ_BIT,
+        },
     };
 
     VkRenderPassCreateInfo create_info {
@@ -209,8 +251,8 @@ std::optional<vvk::RenderPass> CreateTextRenderPass(const vvk::Device& device,
         .pAttachments    = &attachment,
         .subpassCount    = 1,
         .pSubpasses      = &subpass,
-        .dependencyCount = 1,
-        .pDependencies   = &dependency,
+        .dependencyCount = static_cast<uint32_t>(dependencies.size()),
+        .pDependencies   = dependencies.data(),
     };
 
     vvk::RenderPass pass;
@@ -720,6 +762,7 @@ void TextPass::refreshResources(Scene& scene, const Device& device, RenderingRes
 }
 
 void TextPass::execute(const Device& device, RenderingResources& rr) {
+    rr.endActiveRenderPass();
     auto* node = m_desc.node;
     auto* primitive = node != nullptr ? node->Text() : nullptr;
     if (primitive == nullptr) return;

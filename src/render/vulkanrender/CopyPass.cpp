@@ -115,6 +115,7 @@ void CopyPass::execute(const Device& device, RenderingResources& rr) {
         return;
     }
 
+    rr.endActiveRenderPass();
     auto& cmd = rr.command;
     auto& src = m_desc.vk_src;
     auto& dst = m_desc.vk_dst;

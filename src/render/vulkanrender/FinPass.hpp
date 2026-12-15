@@ -1,6 +1,7 @@
 #pragma once
 #include "VulkanPass.hpp"
 #include <string>
+#include <unordered_map>
 
 #include "vulkan/Device.hpp"
 #include "vulkan/StagingBuffer.hpp"
@@ -51,9 +52,11 @@ public:
     bool referencesRenderTarget(std::string_view) const override;
 
 private:
-    Desc m_desc;
-    VkSampleCountFlagBits m_sample_count { VK_SAMPLE_COUNT_1_BIT };
-    VmaImageParameters    m_msaa_color;
+    Desc                                        m_desc;
+    VkSampleCountFlagBits                       m_sample_count { VK_SAMPLE_COUNT_1_BIT };
+    VmaImageParameters                          m_msaa_color;
+    VkExtent3D                                  m_fb_cache_extent {};
+    std::unordered_map<VkImageView, vvk::Framebuffer> m_fb_cache;
 };
 
 } // namespace vulkan

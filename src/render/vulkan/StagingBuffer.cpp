@@ -12,12 +12,38 @@ using namespace wallpaper::vulkan;
         { act; }                                                             \
     }
 
-StagingBuffer::StagingBuffer(const Device& d, VkDeviceSize size, VkBufferUsageFlags usage)
-    : m_device(d), m_size_step(size), m_usage(usage) {}
+StagingBuffer::StagingBuffer(const Device& d, VkDeviceSize size, VkBufferUsageFlags usage,
+                             bool prefer_direct_uma)
+    : m_device(d), m_size_step(size), m_usage(usage), m_prefer_direct_uma(prefer_direct_uma) {}
 StagingBuffer::~StagingBuffer() {}
 
 namespace
 {
+bool IsIntegratedGpu(const Device& device) {
+    return device.gpu().GetProperties().deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU;
+}
+
+std::optional<VmaBufferParameters> CreateDirectUmaBuffer(VmaAllocator allocator,
+                                                         VkBufferUsageFlags usage,
+                                                         std::size_t size) {
+    VmaBufferParameters buffer;
+    VkBufferCreateInfo  ci {
+         .sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
+         .pNext = nullptr,
+         .size  = size,
+         .usage = usage,
+    };
+    buffer.req_size                  = ci.size;
+    VmaAllocationCreateInfo vma_info = {};
+    vma_info.usage                   = VMA_MEMORY_USAGE_CPU_TO_GPU;
+    vma_info.requiredFlags =
+        VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
+    if (vvk::CreateBuffer(allocator, ci, vma_info, buffer.handle) != VK_SUCCESS) {
+        return std::nullopt;
+    }
+    return buffer;
+}
+
 std::optional<VmaBufferParameters> CreateGpuBuffer(VmaAllocator allocator, VkBufferUsageFlags usage,
                                                    std::size_t size) {
     do {
@@ -37,23 +63,24 @@ std::optional<VmaBufferParameters> CreateGpuBuffer(VmaAllocator allocator, VkBuf
     return std::nullopt;
 }
 
-void RecordCopyBuffer(const BufferParameters& dst_buf, const BufferParameters& src_buf,
-                      vvk::CommandBuffer& cmd) {
+void RecordCopyBufferRange(const BufferParameters& dst_buf, const BufferParameters& src_buf,
+                           VkDeviceSize offset, VkDeviceSize size, vvk::CommandBuffer& cmd) {
     VkBufferCopy copy {
-        .srcOffset = 0,
-        .dstOffset = 0,
-        .size      = src_buf.req_size,
+        .srcOffset = offset,
+        .dstOffset = offset,
+        .size      = size,
     };
     cmd.CopyBuffer(src_buf.handle, dst_buf.handle, copy);
 
     VkBufferMemoryBarrier in_bar {
         .sType         = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER,
         .pNext         = nullptr,
-        .srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT,
-        .dstAccessMask = VK_ACCESS_VERTEX_ATTRIBUTE_READ_BIT | VK_ACCESS_UNIFORM_READ_BIT,
+        .srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT,
+        .dstAccessMask = VK_ACCESS_VERTEX_ATTRIBUTE_READ_BIT | VK_ACCESS_INDEX_READ_BIT |
+                         VK_ACCESS_UNIFORM_READ_BIT,
         .buffer        = dst_buf.handle,
-        .offset        = 0,
-        .size          = VK_WHOLE_SIZE,
+        .offset        = offset,
+        .size          = size,
     };
     cmd.PipelineBarrier(VK_PIPELINE_STAGE_TRANSFER_BIT,
                         VK_PIPELINE_STAGE_VERTEX_INPUT_BIT | VK_PIPELINE_STAGE_VERTEX_SHADER_BIT |
@@ -62,6 +89,18 @@ void RecordCopyBuffer(const BufferParameters& dst_buf, const BufferParameters& s
                         in_bar);
 }
 } // namespace
+
+void StagingBuffer::markDirtyRange(VkDeviceSize begin, VkDeviceSize end) {
+    if (end <= begin) return;
+    if (! m_dirty) {
+        m_dirty       = true;
+        m_dirty_begin = begin;
+        m_dirty_end   = end;
+    } else {
+        m_dirty_begin = std::min(m_dirty_begin, begin);
+        m_dirty_end   = std::max(m_dirty_end, end);
+    }
+}
 
 StagingBuffer::VirtualBlock* StagingBuffer::newVirtualBlock(VkDeviceSize nsize) {
     auto it = std::find_if(m_virtual_blocks.begin(), m_virtual_blocks.end(), [nsize](auto& b) {
@@ -107,17 +146,38 @@ bool StagingBuffer::increaseBuf(VkDeviceSize nsize) {
     m_stage_buf.handle.UnMapMemory();
     m_stage_buf.handle = nullptr;
 
-    if (! CreateStagingBuffer(m_device.vma_allocator(), newsize, m_stage_buf)) return false;
+    if (m_direct_uma) {
+        if (auto direct = CreateDirectUmaBuffer(m_device.vma_allocator(), m_usage, newsize);
+            direct.has_value()) {
+            m_stage_buf = std::move(*direct);
+        } else {
+            m_direct_uma = false;
+            if (! CreateStagingBuffer(m_device.vma_allocator(), newsize, m_stage_buf)) return false;
+        }
+    } else {
+        if (! CreateStagingBuffer(m_device.vma_allocator(), newsize, m_stage_buf)) return false;
+    }
     VVK_CHECK_BOOL_RE(mapStageBuf());
     memcpy(m_stage_raw, tmp.data(), newsize);
 
     m_gpu_buf.handle = nullptr;
+    markDirtyRange(0, newsize);
     LOG_INFO("increase buffer size: %d", nsize);
     return true;
 }
 
 bool StagingBuffer::allocate() {
-    if (! CreateStagingBuffer(m_device.vma_allocator(), m_size_step, m_stage_buf)) return false;
+    m_direct_uma = false;
+    if (m_prefer_direct_uma && IsIntegratedGpu(m_device)) {
+        if (auto direct = CreateDirectUmaBuffer(m_device.vma_allocator(), m_usage, m_size_step);
+            direct.has_value()) {
+            m_stage_buf  = std::move(*direct);
+            m_direct_uma = true;
+        }
+    }
+    if (! m_direct_uma) {
+        if (! CreateStagingBuffer(m_device.vma_allocator(), m_size_step, m_stage_buf)) return false;
+    }
     VVK_CHECK_BOOL_RE(m_stage_buf.handle.MapMemory(&m_stage_raw));
     auto* block = newVirtualBlock(m_size_step);
     return block != nullptr;
@@ -126,6 +186,7 @@ bool StagingBuffer::allocate() {
 void StagingBuffer::destroy() {
     if (m_stage_raw != nullptr) {
         m_stage_buf.handle.UnMapMemory();
+        m_stage_raw = nullptr;
     }
     for (auto& block : m_virtual_blocks) {
         if (block.enabled) {
@@ -135,8 +196,11 @@ void StagingBuffer::destroy() {
     }
     m_virtual_blocks.clear();
 
-    m_stage_buf = {};
-    m_gpu_buf   = {};
+    m_dirty       = false;
+    m_dirty_begin = 0;
+    m_dirty_end   = 0;
+    m_stage_buf   = {};
+    m_gpu_buf     = {};
 }
 
 bool StagingBuffer::allocateSubRef(VkDeviceSize size, StagingBufferRef& ref,
@@ -211,8 +275,10 @@ bool StagingBuffer::writeToBuf(const StagingBufferRef& ref, std::span<uint8_t> d
         mapStageBuf();
     }
     VkDeviceSize size = std::min<VkDeviceSize>(ref.size - offset, data.size());
-    uint8_t*     raw  = (uint8_t*)m_stage_raw;
-    std::copy(data.begin(), data.begin() + size, raw + ref.offset + offset);
+    if (size == 0) return true;
+    uint8_t* raw = (uint8_t*)m_stage_raw;
+    std::memcpy(raw + ref.offset + offset, data.data(), static_cast<size_t>(size));
+    markDirtyRange(ref.offset + offset, ref.offset + offset + size);
     return true;
 }
 
@@ -222,29 +288,60 @@ bool StagingBuffer::fillBuf(const StagingBufferRef& ref, size_t offset, size_t s
     if (m_stage_raw == nullptr) {
         mapStageBuf();
     }
-    VkDeviceSize size_     = std::min<VkDeviceSize>(ref.size - offset, size);
-    uint8_t*     raw       = (uint8_t*)m_stage_raw;
-    uint8_t*     raw_begin = raw + ref.offset + offset;
-    std::fill(raw_begin, raw_begin + size_, c);
+    VkDeviceSize size_ = std::min<VkDeviceSize>(ref.size - offset, size);
+    if (size_ == 0) return true;
+    uint8_t* raw       = (uint8_t*)m_stage_raw;
+    uint8_t* raw_begin = raw + ref.offset + offset;
+    std::memset(raw_begin, c, static_cast<size_t>(size_));
+    markDirtyRange(ref.offset + offset, ref.offset + offset + size_);
     return true;
+}
+
+void StagingBuffer::flushDirectWrites() {
+    if (! m_direct_uma || ! m_dirty || ! m_stage_buf.handle) return;
+    const VkDeviceSize begin = m_dirty_begin;
+    const VkDeviceSize size  = std::min(m_dirty_end, m_stage_buf.req_size) - begin;
+    if (size > 0) {
+        (void)vmaFlushAllocation(
+            m_device.vma_allocator(), m_stage_buf.handle.Allocation(), begin, size);
+    }
+    m_dirty       = false;
+    m_dirty_begin = 0;
+    m_dirty_end   = 0;
 }
 
 bool StagingBuffer::recordUpload(vvk::CommandBuffer& cmd) {
+    if (m_direct_uma) {
+        flushDirectWrites();
+        return true;
+    }
+    bool created_gpu_buf = false;
     if (! m_gpu_buf.handle) {
         if (auto opt = CreateGpuBuffer(m_device.vma_allocator(), m_usage, m_stage_buf.req_size);
             opt.has_value()) {
-            m_gpu_buf = std::move(opt.value());
+            m_gpu_buf       = std::move(opt.value());
+            created_gpu_buf = true;
         } else
             return false;
     }
-    if (m_stage_raw != nullptr) {
-        m_stage_buf.handle.UnMapMemory();
-        m_stage_raw = nullptr;
+    if (! m_dirty && ! created_gpu_buf) {
+        return true;
     }
-    VVK_CHECK_BOOL_RE(vmaFlushAllocation(
-        m_device.vma_allocator(), m_stage_buf.handle.Allocation(), 0, VK_WHOLE_SIZE));
-    RecordCopyBuffer(m_gpu_buf, m_stage_buf, cmd);
+    const VkDeviceSize copy_begin = created_gpu_buf ? 0 : m_dirty_begin;
+    const VkDeviceSize copy_end =
+        created_gpu_buf ? m_stage_buf.req_size : std::min(m_dirty_end, m_stage_buf.req_size);
+    if (copy_end > copy_begin) {
+        const VkDeviceSize copy_size = copy_end - copy_begin;
+        VVK_CHECK_BOOL_RE(vmaFlushAllocation(
+            m_device.vma_allocator(), m_stage_buf.handle.Allocation(), copy_begin, copy_size));
+        RecordCopyBufferRange(m_gpu_buf, m_stage_buf, copy_begin, copy_size, cmd);
+    }
+    m_dirty       = false;
+    m_dirty_begin = 0;
+    m_dirty_end   = 0;
     return true;
 }
 
-VkBuffer StagingBuffer::gpuBuf() const { return *m_gpu_buf.handle; }
+VkBuffer StagingBuffer::gpuBuf() const {
+    return m_direct_uma ? *m_stage_buf.handle : *m_gpu_buf.handle;
+}

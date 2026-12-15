@@ -5,38 +5,63 @@
 
 using namespace wallpaper::vulkan;
 
-constexpr std::string_view vert_code = R"(
-struct VSInput {
-    [[vk::location(0)]] float3 Position : POSITION0;
-    [[vk::location(1)]] float2 Texcoord : TEXCOORD0;
+// Precompiled SPIR-V (Vulkan 1.0) for the built-in fullscreen present pass so warm startups
+// never need to load dxcompiler.dll just to compile a pass-through quad shader.
+static constexpr unsigned int k_fin_vert_spv[254] = {
+    0x07230203u, 0x00010000u, 0x0008000bu, 0x00000021u, 0x00000000u, 0x00020011u, 0x00000001u, 0x0006000bu,
+    0x00000001u, 0x4c534c47u, 0x6474732eu, 0x3035342eu, 0x00000000u, 0x0003000eu, 0x00000000u, 0x00000001u,
+    0x0009000fu, 0x00000000u, 0x00000004u, 0x6e69616du, 0x00000000u, 0x00000009u, 0x0000000bu, 0x00000013u,
+    0x00000018u, 0x00030003u, 0x00000002u, 0x000001c2u, 0x00040005u, 0x00000004u, 0x6e69616du, 0x00000000u,
+    0x00050005u, 0x00000009u, 0x65545f76u, 0x6f6f6378u, 0x00006472u, 0x00050005u, 0x0000000bu, 0x545f6e69u,
+    0x6f637865u, 0x0064726fu, 0x00060005u, 0x00000011u, 0x505f6c67u, 0x65567265u, 0x78657472u, 0x00000000u,
+    0x00060006u, 0x00000011u, 0x00000000u, 0x505f6c67u, 0x7469736fu, 0x006e6f69u, 0x00070006u, 0x00000011u,
+    0x00000001u, 0x505f6c67u, 0x746e696fu, 0x657a6953u, 0x00000000u, 0x00070006u, 0x00000011u, 0x00000002u,
+    0x435f6c67u, 0x4470696cu, 0x61747369u, 0x0065636eu, 0x00070006u, 0x00000011u, 0x00000003u, 0x435f6c67u,
+    0x446c6c75u, 0x61747369u, 0x0065636eu, 0x00030005u, 0x00000013u, 0x00000000u, 0x00050005u, 0x00000018u,
+    0x505f6e69u, 0x7469736fu, 0x006e6f69u, 0x00040047u, 0x00000009u, 0x0000001eu, 0x00000000u, 0x00040047u,
+    0x0000000bu, 0x0000001eu, 0x00000001u, 0x00030047u, 0x00000011u, 0x00000002u, 0x00050048u, 0x00000011u,
+    0x00000000u, 0x0000000bu, 0x00000000u, 0x00050048u, 0x00000011u, 0x00000001u, 0x0000000bu, 0x00000001u,
+    0x00050048u, 0x00000011u, 0x00000002u, 0x0000000bu, 0x00000003u, 0x00050048u, 0x00000011u, 0x00000003u,
+    0x0000000bu, 0x00000004u, 0x00040047u, 0x00000018u, 0x0000001eu, 0x00000000u, 0x00020013u, 0x00000002u,
+    0x00030021u, 0x00000003u, 0x00000002u, 0x00030016u, 0x00000006u, 0x00000020u, 0x00040017u, 0x00000007u,
+    0x00000006u, 0x00000002u, 0x00040020u, 0x00000008u, 0x00000003u, 0x00000007u, 0x0004003bu, 0x00000008u,
+    0x00000009u, 0x00000003u, 0x00040020u, 0x0000000au, 0x00000001u, 0x00000007u, 0x0004003bu, 0x0000000au,
+    0x0000000bu, 0x00000001u, 0x00040017u, 0x0000000du, 0x00000006u, 0x00000004u, 0x00040015u, 0x0000000eu,
+    0x00000020u, 0x00000000u, 0x0004002bu, 0x0000000eu, 0x0000000fu, 0x00000001u, 0x0004001cu, 0x00000010u,
+    0x00000006u, 0x0000000fu, 0x0006001eu, 0x00000011u, 0x0000000du, 0x00000006u, 0x00000010u, 0x00000010u,
+    0x00040020u, 0x00000012u, 0x00000003u, 0x00000011u, 0x0004003bu, 0x00000012u, 0x00000013u, 0x00000003u,
+    0x00040015u, 0x00000014u, 0x00000020u, 0x00000001u, 0x0004002bu, 0x00000014u, 0x00000015u, 0x00000000u,
+    0x00040017u, 0x00000016u, 0x00000006u, 0x00000003u, 0x00040020u, 0x00000017u, 0x00000001u, 0x00000016u,
+    0x0004003bu, 0x00000017u, 0x00000018u, 0x00000001u, 0x0004002bu, 0x00000006u, 0x0000001au, 0x3f800000u,
+    0x00040020u, 0x0000001fu, 0x00000003u, 0x0000000du, 0x00050036u, 0x00000002u, 0x00000004u, 0x00000000u,
+    0x00000003u, 0x000200f8u, 0x00000005u, 0x0004003du, 0x00000007u, 0x0000000cu, 0x0000000bu, 0x0003003eu,
+    0x00000009u, 0x0000000cu, 0x0004003du, 0x00000016u, 0x00000019u, 0x00000018u, 0x00050051u, 0x00000006u,
+    0x0000001bu, 0x00000019u, 0x00000000u, 0x00050051u, 0x00000006u, 0x0000001cu, 0x00000019u, 0x00000001u,
+    0x00050051u, 0x00000006u, 0x0000001du, 0x00000019u, 0x00000002u, 0x00070050u, 0x0000000du, 0x0000001eu,
+    0x0000001bu, 0x0000001cu, 0x0000001du, 0x0000001au, 0x00050041u, 0x0000001fu, 0x00000020u, 0x00000013u,
+    0x00000015u, 0x0003003eu, 0x00000020u, 0x0000001eu, 0x000100fdu, 0x00010038u,
 };
 
-struct VSOutput {
-    float4 position : SV_Position;
-    [[vk::location(0)]] float2 texcoord : TEXCOORD0;
+static constexpr unsigned int k_fin_frag_spv[141] = {
+    0x07230203u, 0x00010000u, 0x0008000bu, 0x00000014u, 0x00000000u, 0x00020011u, 0x00000001u, 0x0006000bu,
+    0x00000001u, 0x4c534c47u, 0x6474732eu, 0x3035342eu, 0x00000000u, 0x0003000eu, 0x00000000u, 0x00000001u,
+    0x0007000fu, 0x00000004u, 0x00000004u, 0x6e69616du, 0x00000000u, 0x00000009u, 0x00000011u, 0x00030010u,
+    0x00000004u, 0x00000007u, 0x00030003u, 0x00000002u, 0x000001c2u, 0x00040005u, 0x00000004u, 0x6e69616du,
+    0x00000000u, 0x00050005u, 0x00000009u, 0x5f74756fu, 0x6f6c6f43u, 0x00000072u, 0x00050005u, 0x0000000du,
+    0x65545f75u, 0x72757478u, 0x00000065u, 0x00050005u, 0x00000011u, 0x65545f76u, 0x6f6f6378u, 0x00006472u,
+    0x00040047u, 0x00000009u, 0x0000001eu, 0x00000000u, 0x00040047u, 0x0000000du, 0x00000021u, 0x00000001u,
+    0x00040047u, 0x0000000du, 0x00000022u, 0x00000000u, 0x00040047u, 0x00000011u, 0x0000001eu, 0x00000000u,
+    0x00020013u, 0x00000002u, 0x00030021u, 0x00000003u, 0x00000002u, 0x00030016u, 0x00000006u, 0x00000020u,
+    0x00040017u, 0x00000007u, 0x00000006u, 0x00000004u, 0x00040020u, 0x00000008u, 0x00000003u, 0x00000007u,
+    0x0004003bu, 0x00000008u, 0x00000009u, 0x00000003u, 0x00090019u, 0x0000000au, 0x00000006u, 0x00000001u,
+    0x00000000u, 0x00000000u, 0x00000000u, 0x00000001u, 0x00000000u, 0x0003001bu, 0x0000000bu, 0x0000000au,
+    0x00040020u, 0x0000000cu, 0x00000000u, 0x0000000bu, 0x0004003bu, 0x0000000cu, 0x0000000du, 0x00000000u,
+    0x00040017u, 0x0000000fu, 0x00000006u, 0x00000002u, 0x00040020u, 0x00000010u, 0x00000001u, 0x0000000fu,
+    0x0004003bu, 0x00000010u, 0x00000011u, 0x00000001u, 0x00050036u, 0x00000002u, 0x00000004u, 0x00000000u,
+    0x00000003u, 0x000200f8u, 0x00000005u, 0x0004003du, 0x0000000bu, 0x0000000eu, 0x0000000du, 0x0004003du,
+    0x0000000fu, 0x00000012u, 0x00000011u, 0x00050057u, 0x00000007u, 0x00000013u, 0x0000000eu, 0x00000012u,
+    0x0003003eu, 0x00000009u, 0x00000013u, 0x000100fdu, 0x00010038u,
 };
-
-VSOutput main_vs(VSInput input) {
-    VSOutput output;
-    output.texcoord = input.Texcoord;
-    output.position = float4(input.Position, 1.0);
-    return output;
-}
-)";
-
-constexpr std::string_view frag_code = R"(
-struct PSInput {
-    float4 position : SV_Position;
-    [[vk::location(0)]] float2 texcoord : TEXCOORD0;
-};
-
-[[vk::combinedImageSampler]][[vk::binding(1, 0)]] Texture2D<float4> u_Texture;
-[[vk::combinedImageSampler]][[vk::binding(1, 0)]] SamplerState u_Texture_ww_sampler;
-
-float4 main_ps(PSInput input) : SV_Target0 {
-    return u_Texture.Sample(u_Texture_ww_sampler, input.texcoord);
-}
-)";
 
 struct VertexInput {
     std::array<float, 3> pos;
@@ -136,7 +161,7 @@ std::optional<vvk::RenderPass> CreateRenderPass(const vvk::Device& device,
     attachments[0] = VkAttachmentDescription {
         .format = format,
         .samples = plan.sample_count,
-        .loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR,
+        .loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE,
         .storeOp = plan.uses_resolve ? VK_ATTACHMENT_STORE_OP_DONT_CARE
                                      : VK_ATTACHMENT_STORE_OP_STORE,
         .stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE,
@@ -206,28 +231,16 @@ void FinPass::prepare(Scene& scene, const Device& device, RenderingResources& rr
     }
     std::vector<Uni_ShaderSpv> spvs;
     {
-        ShaderCompOpt opt;
-        opt.target_env = ShaderTargetEnv::VULKAN_1_1;
-
-        std::array<ShaderCompUnit, 2> units;
-        units[0] = ShaderCompUnit {
-            .stage = wallpaper::ShaderType::VERTEX,
-            .source_language = ShaderSourceLanguage::HLSL,
-            .debug_name = "FinPass.vert",
-            .entry_point = "main_vs",
-            .src = std::string(vert_code),
-        };
-        units[1] = ShaderCompUnit {
-            .stage = wallpaper::ShaderType::FRAGMENT,
-            .source_language = ShaderSourceLanguage::HLSL,
-            .debug_name = "FinPass.frag",
-            .entry_point = "main_ps",
-            .src = std::string(frag_code),
-        };
-        if (!CompileAndLinkShaderUnits(units, opt, spvs)) {
-            LOG_ERROR("FinPass: failed to compile fullscreen present shaders");
-            return;
-        }
+        auto vs         = std::make_unique<ShaderSpv>();
+        vs->entry_point = "main";
+        vs->stage       = wallpaper::ShaderType::VERTEX;
+        vs->spirv.assign(std::begin(k_fin_vert_spv), std::end(k_fin_vert_spv));
+        auto fs         = std::make_unique<ShaderSpv>();
+        fs->entry_point = "main";
+        fs->stage       = wallpaper::ShaderType::FRAGMENT;
+        fs->spirv.assign(std::begin(k_fin_frag_spv), std::end(k_fin_frag_spv));
+        spvs.push_back(std::move(vs));
+        spvs.push_back(std::move(fs));
     }
 
     VkVertexInputBindingDescription                bind_description;
@@ -327,14 +340,15 @@ void FinPass::refreshResources(Scene& scene, const Device& device, RenderingReso
 }
 
 void FinPass::execute(const Device& device, RenderingResources& rr) {
+    rr.endActiveRenderPass();
     auto& cmd    = rr.command;
     auto& outext = m_desc.vk_present.extent;
 
-    // Surface swapchains are currently recreated with a new VulkanRender, but keep the final pass
-    // correct if an output binding starts replacing present images in place. The previous frame is
-    // fenced before this method runs, so the old framebuffer and multisample attachment can be
-    // retired before allocating the new extent.
-    m_desc.fb = {};
+    if (m_fb_cache_extent.width != outext.width || m_fb_cache_extent.height != outext.height ||
+        m_fb_cache_extent.depth != outext.depth) {
+        m_fb_cache.clear();
+        m_fb_cache_extent = outext;
+    }
     if (! EnsureMultisampleColorImage(device,
                                       outext,
                                       m_desc.present_format,
@@ -351,7 +365,8 @@ void FinPass::execute(const Device& device, RenderingResources& rr) {
         .baseArrayLayer = 0,
         .layerCount     = VK_REMAINING_ARRAY_LAYERS,
     };
-    {
+    auto fb_it = m_fb_cache.find(m_desc.vk_present.view);
+    if (fb_it == m_fb_cache.end()) {
         const auto plan = BuildFinalOutputAttachmentPlan(m_sample_count);
         std::array<VkImageView, 2> attachments {
             plan.uses_resolve ? *m_msaa_color.view : m_desc.vk_present.view,
@@ -367,8 +382,11 @@ void FinPass::execute(const Device& device, RenderingResources& rr) {
             .height = m_desc.vk_present.extent.height,
             .layers = 1,
         };
-        if (device.handle().CreateFramebuffer(info, m_desc.fb) != VK_SUCCESS) return;
+        vvk::Framebuffer fb;
+        if (device.handle().CreateFramebuffer(info, fb) != VK_SUCCESS) return;
+        fb_it = m_fb_cache.emplace(m_desc.vk_present.view, std::move(fb)).first;
     }
+    const VkFramebuffer active_fb = *fb_it->second;
     {
         VkDescriptorImageInfo desc_img {
             .sampler     = m_desc.vk_result.sampler,
@@ -411,14 +429,14 @@ void FinPass::execute(const Device& device, RenderingResources& rr) {
         .sType       = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO,
         .pNext       = nullptr,
         .renderPass  = *m_desc.pipeline.pass,
-        .framebuffer = *m_desc.fb,
+        .framebuffer = active_fb,
         .renderArea =
             VkRect2D {
                 .offset = { 0, 0 },
                 .extent = { outext.width, outext.height },
             },
-        .clearValueCount = 1,
-        .pClearValues    = &m_desc.clear_value,
+        .clearValueCount = 0,
+        .pClearValues    = nullptr,
     };
     cmd.BeginRenderPass(pass_begin_info, VK_SUBPASS_CONTENTS_INLINE);
 
@@ -464,6 +482,8 @@ void FinPass::execute(const Device& device, RenderingResources& rr) {
 void FinPass::destory(const Device&, RenderingResources& rr) {
     setPrepared(false);
     clearReleaseTexs();
+    m_fb_cache.clear();
+    m_fb_cache_extent = {};
     if (m_desc.vertex_buf) rr.vertex_buf->unallocateSubRef(m_desc.vertex_buf);
     m_desc.vertex_buf = {};
     m_msaa_color = {};

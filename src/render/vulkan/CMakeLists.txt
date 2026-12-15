@@ -77,7 +77,14 @@ if(HANABI_HAS_CUDA_HEADER)
 endif()
 if(HANABI_HAS_DXC)
   target_compile_definitions(${LIB_NAME} PRIVATE HANABI_HAS_DXC=1)
-  target_link_libraries(${LIB_NAME} PRIVATE Hanabi::DxCompiler)
+  if(WIN32)
+    # Load dxcompiler.dll lazily via LoadLibraryExW on first HLSL compile so warm SPIR-V cache
+    # startups do not map the 24+ MiB DXC/DXIL DLLs into process memory.
+    target_include_directories(${LIB_NAME} PRIVATE
+        $<TARGET_PROPERTY:Hanabi::DxCompiler,INTERFACE_INCLUDE_DIRECTORIES>)
+  else()
+    target_link_libraries(${LIB_NAME} PRIVATE Hanabi::DxCompiler)
+  endif()
   if(TARGET HanabiVendoredDxc)
     add_dependencies(${LIB_NAME} HanabiVendoredDxc)
   endif()
