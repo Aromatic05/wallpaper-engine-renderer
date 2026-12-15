@@ -5,6 +5,7 @@
 #include "utils/Logging.h"
 
 #include <cassert>
+#include <exception>
 
 using namespace wallpaper::looper;
 
@@ -29,7 +30,13 @@ bool Looper::loop() {
         msg = *m_msg_queue.begin();
         m_msg_queue.erase(m_msg_queue.begin());
     }
-    msg.msg->deliver();
+    try {
+        msg.msg->deliver();
+    } catch (const std::exception& e) {
+        LOG_ERROR("looper '%s' caught unhandled exception: %s", m_name.c_str(), e.what());
+    } catch (...) {
+        LOG_ERROR("looper '%s' caught unknown unhandled exception", m_name.c_str());
+    }
     if (msg.msg->cleanAfterDeliver()) {
         msg.msg->cleanContent();
     }
