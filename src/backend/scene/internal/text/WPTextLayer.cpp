@@ -2771,6 +2771,29 @@ bool GenerateTextLayoutImage(fs::VFS& vfs, wpscene::WPTextObject& object,
                                         font_px, L"", format.GetAddressOf()))) {
         return false;
     }
+    if (resolved_font.collection) {
+        ComPtr<IDWriteFactory2> factory2;
+        ComPtr<IDWriteTextFormat1> format1;
+        if (SUCCEEDED(dwrite.As(&factory2)) && SUCCEEDED(format.As(&format1))) {
+            ComPtr<IDWriteFontFallback> system_fallback;
+            ComPtr<IDWriteFontFallbackBuilder> fallback_builder;
+            if (SUCCEEDED(factory2->GetSystemFontFallback(system_fallback.GetAddressOf())) &&
+                SUCCEEDED(factory2->CreateFontFallbackBuilder(fallback_builder.GetAddressOf()))) {
+                const DWRITE_UNICODE_RANGE full_range { 0x0000, 0x10FFFF };
+                const WCHAR* family_names[] = { resolved_font.family_name.c_str() };
+                if (SUCCEEDED(fallback_builder->AddMapping(
+                        &full_range, 1, family_names, 1,
+                        resolved_font.collection.Get(), nullptr, nullptr, 1.0f)) &&
+                    SUCCEEDED(fallback_builder->AddMappings(system_fallback.Get()))) {
+                    ComPtr<IDWriteFontFallback> combined_fallback;
+                    if (SUCCEEDED(fallback_builder->CreateFontFallback(
+                            combined_fallback.GetAddressOf()))) {
+                        format1->SetFontFallback(combined_fallback.Get());
+                    }
+                }
+            }
+        }
+    }
 
     const std::wstring text = Utf8ToWide(object.text);
 
@@ -2973,10 +2996,15 @@ bool GenerateTextLayoutImage(fs::VFS& vfs, wpscene::WPTextObject& object,
     }
 
     const int gutter     = 1;
-    const int crop_min_x = std::max(0, min_x - gutter);
-    const int crop_min_y = std::max(0, min_y - gutter);
-    const int crop_max_x = std::min(raster_width - 1, max_x + gutter);
-    const int crop_max_y = std::min(raster_height - 1, max_y + gutter);
+    const int effect_margin = std::max({
+        static_cast<int>(std::lround(std::max(MaxTextPaddingEdge(padding), 0) * raster_scale)),
+        std::max(1, static_cast<int>(std::ceil(raster_scale))),
+    });
+    const int margin = TextLayerUsesTightTransparentGlyphBounds(object) ? gutter : effect_margin;
+    const int crop_min_x = object.opaquebackground ? 0 : std::max(0, min_x - margin);
+    const int crop_min_y = object.opaquebackground ? 0 : std::max(0, min_y - margin);
+    const int crop_max_x = object.opaquebackground ? (raster_width - 1) : std::min(raster_width - 1, max_x + margin);
+    const int crop_max_y = object.opaquebackground ? (raster_height - 1) : std::min(raster_height - 1, max_y + margin);
     const int crop_w     = std::max(1, crop_max_x - crop_min_x + 1);
     const int crop_h     = std::max(1, crop_max_y - crop_min_y + 1);
 
