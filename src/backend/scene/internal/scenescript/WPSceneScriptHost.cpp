@@ -222,6 +222,7 @@ struct AudioBufferBinding {
     JSValue  left { JS_UNDEFINED };
     JSValue  right { JS_UNDEFINED };
     JSValue  average { JS_UNDEFINED };
+    bool     last_all_zero { false };
 };
 
 struct SpectrumBucketStats {
@@ -8689,6 +8690,12 @@ void UpdateAudioBufferBindings(WPSceneScriptHost::Opaque* opaque) {
         return;
     }
 
+    auto is_all_zero = [](const std::vector<float>& v) {
+        for (float f : v) {
+            if (f != 0.0f) return false;
+        }
+        return true;
+    };
     JSContext* context = opaque->runtime.context;
     for (auto& binding : opaque->audio_buffers) {
         std::vector<float> left;
@@ -8697,6 +8704,12 @@ void UpdateAudioBufferBindings(WPSceneScriptHost::Opaque* opaque) {
         if (! GetExternalAudioBufferValues(opaque, binding.resolution, &left, &right, &average)) {
             opaque->scene->soundManager->GetSpectrum(binding.resolution, &left, &right, &average);
         }
+
+        const bool all_zero = is_all_zero(left) && is_all_zero(right) && is_all_zero(average);
+        if (all_zero && binding.last_all_zero) {
+            continue;
+        }
+        binding.last_all_zero = all_zero;
 
         UpdateJSFloat32Array(context, binding.left, left);
         UpdateJSFloat32Array(context, binding.right, right);

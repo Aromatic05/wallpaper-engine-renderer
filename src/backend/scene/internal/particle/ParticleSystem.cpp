@@ -325,6 +325,9 @@ ParticleInstance* ParticleSubSystem::QueryNewInstance() {
 }
 
 void ParticleSubSystem::Emitt() {
+    if (m_node != nullptr && ! m_node->Visible()) {
+        return;
+    }
     const double frameTime      = m_sys.scene.frameTime;
     const double simulationTime = frameTime * m_rate;
     m_time += simulationTime;
