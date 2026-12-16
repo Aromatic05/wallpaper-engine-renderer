@@ -34,7 +34,6 @@ if(NOT WIN32)
         gstreamer-app-1.0
         gstreamer-allocators-1.0
         gstreamer-video-1.0
-        gstreamer-va-1.0
         libdrm)
 endif()
 set(_default_build_wevideo OFF)

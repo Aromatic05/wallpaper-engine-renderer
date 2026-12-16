@@ -9,11 +9,11 @@ if(NOT APPLE AND NOT WIN32)
       gstreamer-app-1.0
       gstreamer-allocators-1.0
       gstreamer-video-1.0
-      gstreamer-va-1.0
-      gstreamer-cuda-1.0
       libdrm
       libva
       gio-2.0)
+  pkg_check_modules(GSTREAMER_VA QUIET gstreamer-va-1.0)
+  pkg_check_modules(GSTREAMER_CUDA QUIET gstreamer-cuda-1.0)
   set(HANABI_VIDEO_TEXTURE_CACHE_SRC VideoTextureCache.cpp)
 elseif(WIN32)
   set(HANABI_VIDEO_TEXTURE_CACHE_SRC VideoTextureCacheWin.cpp)
@@ -46,6 +46,8 @@ PUBLIC
 PRIVATE
 	SPIRV
     $<$<BOOL:${GSTREAMER_FOUND}>:${GSTREAMER_LIBRARIES}>
+    $<$<BOOL:${GSTREAMER_VA_FOUND}>:${GSTREAMER_VA_LIBRARIES}>
+    $<$<BOOL:${GSTREAMER_CUDA_FOUND}>:${GSTREAMER_CUDA_LIBRARIES}>
 )
 if(APPLE)
   target_link_libraries(${LIB_NAME} PRIVATE
@@ -68,11 +70,16 @@ target_include_directories(${LIB_NAME}
     include/vulkan
     include/vkk
     ../../common/scene
-    $<$<BOOL:${GSTREAMER_FOUND}>:${GSTREAMER_INCLUDE_DIRS}>)
+    $<$<BOOL:${GSTREAMER_FOUND}>:${GSTREAMER_INCLUDE_DIRS}>
+    $<$<BOOL:${GSTREAMER_VA_FOUND}>:${GSTREAMER_VA_INCLUDE_DIRS}>
+    $<$<BOOL:${GSTREAMER_CUDA_FOUND}>:${GSTREAMER_CUDA_INCLUDE_DIRS}>)
 if(GSTREAMER_FOUND)
   target_compile_definitions(${LIB_NAME} PRIVATE GST_USE_UNSTABLE_API)
 endif()
-if(HANABI_HAS_CUDA_HEADER)
+if(GSTREAMER_VA_FOUND)
+  target_compile_definitions(${LIB_NAME} PRIVATE HANABI_HAS_GST_VA=1)
+endif()
+if(HANABI_HAS_CUDA_HEADER AND GSTREAMER_CUDA_FOUND)
   target_compile_definitions(${LIB_NAME} PRIVATE HANABI_HAS_CUDA_INTEROP=1)
 endif()
 if(HANABI_HAS_DXC)

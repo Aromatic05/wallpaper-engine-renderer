@@ -18,17 +18,24 @@
 #include <vector>
 
 #include <drm_fourcc.h>
-#include <gst/cuda/gstcudaloader.h>
 #if HANABI_HAS_CUDA_INTEROP
+#include <gst/cuda/gstcudaloader.h>
 #include <gst/cuda/gstcuda.h>
 #endif
 #include <gio/gio.h>
 #include <gst/app/gstappsink.h>
 #include <gst/allocators/gstdmabuf.h>
 #include <gst/gst.h>
+#if HANABI_HAS_GST_VA
 #include <gst/va/gstvaallocator.h>
 #include <gst/va/gstvadisplay.h>
+#endif
+#ifndef HANABI_HAS_GST_DMA_DRM
+#define HANABI_HAS_GST_DMA_DRM GST_CHECK_VERSION(1, 24, 0)
+#endif
+#if HANABI_HAS_GST_DMA_DRM
 #include <gst/video/video-info-dma.h>
+#endif
 #include <gst/video/video.h>
 #include <va/va_drmcommon.h>
 #include <unistd.h>
@@ -246,13 +253,19 @@ std::string AddVideoSizeToCaps(std::string caps, uint32_t width, uint32_t height
     return caps;
 }
 
+#if HANABI_HAS_GST_VA || HANABI_HAS_GST_DMA_DRM
 bool SupportsVaDmabufImport(const Device& device) {
     return device.supportExt(VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME) &&
            device.supportExt(VK_EXT_EXTERNAL_MEMORY_DMA_BUF_EXTENSION_NAME) &&
            device.supportExt(VK_EXT_IMAGE_DRM_FORMAT_MODIFIER_EXTENSION_NAME);
 }
+#endif
 
 std::string BuildVaDirectDmabufCaps(const Device& device) {
+#if !HANABI_HAS_GST_DMA_DRM
+    (void)device;
+    return {};
+#else
     if (! SupportsVaDmabufImport(device)) return {};
 
     // The destination video image for the VA path is BGRA, so direct DMA-BUF input must expose
@@ -288,6 +301,7 @@ std::string BuildVaDirectDmabufCaps(const Device& device) {
     }
     caps += " }";
     return caps;
+#endif
 }
 
 VideoPipelineConfig BuildVideoOnlyPipelineConfig(VideoPipelineMode mode,
@@ -389,6 +403,7 @@ VideoPipelineMode SelectVideoPipelineMode(const Device& device, const DecoderSet
     // These GPU paths name their decoder explicitly. Selection must therefore be local to this
     // cache instead of mutating process-global GStreamer feature ranks, which would also change
     // decoder choice for the standalone video backend and any other GStreamer user in-process.
+#if HANABI_HAS_GST_VA
     if (settings.gpu_pipeline == VideoTextureGpuPipeline::Va && HasElementFactory("vah264dec") &&
         HasElementFactory("vapostproc") && SupportsVaDmabufImport(device)) {
         LOG_VERBOSE("VideoTexturePipelineSelect: selected VA VAMemory BGRA path "
@@ -396,6 +411,9 @@ VideoPipelineMode SelectVideoPipelineMode(const Device& device, const DecoderSet
                     PipelinePolicyName(settings.gpu_pipeline));
         return VideoPipelineMode::VaMemoryBgra;
     }
+#else
+    (void)device;
+#endif
 
     if (settings.gpu_pipeline == VideoTextureGpuPipeline::NvidiaStateless && has_cuda_loader &&
         HasElementFactory("nvh264sldec")) {
@@ -573,6 +591,7 @@ VkResult TransitionImageLayout(const vvk::Queue& queue, vvk::CommandBuffer& cmd,
     return result;
 }
 
+#if HANABI_HAS_CUDA_INTEROP || HANABI_HAS_GST_VA || HANABI_HAS_GST_DMA_DRM
 std::optional<uint32_t> FindMemoryType(const vvk::PhysicalDevice& gpu,
                                        uint32_t memory_type_bits,
                                        VkMemoryPropertyFlags preferred_flags) {
@@ -585,6 +604,7 @@ std::optional<uint32_t> FindMemoryType(const vvk::PhysicalDevice& gpu,
     }
     return std::nullopt;
 }
+#endif
 
 #if HANABI_HAS_CUDA_INTEROP
 struct GstCudaMemoryPrefix {
@@ -846,6 +866,7 @@ struct DmabufImportedImage {
     }
 };
 
+#if HANABI_HAS_GST_VA || HANABI_HAS_GST_DMA_DRM
 std::optional<off_t> QueryFdSize(int fd) {
     if (fd < 0) return std::nullopt;
     const off_t current = ::lseek(fd, 0, SEEK_CUR);
@@ -854,7 +875,9 @@ std::optional<off_t> QueryFdSize(int fd) {
     if (end <= 0) return std::nullopt;
     return end;
 }
+#endif
 
+#if HANABI_HAS_GST_DMA_DRM
 bool ParseVaRgbaDmabufCaps(GstCaps* caps,
                            GstVideoInfoDmaDrm& drm_info,
                            VkFormat& vk_format,
@@ -876,7 +899,9 @@ bool ParseVaRgbaDmabufCaps(GstCaps* caps,
         : drm_info.drm_modifier;
     return true;
 }
+#endif
 
+#if HANABI_HAS_GST_VA || HANABI_HAS_GST_DMA_DRM
 std::string DrmFourccToString(uint32_t fourcc) {
     char text[5] {
         static_cast<char>(fourcc & 0xff),
@@ -1001,6 +1026,7 @@ std::optional<DmabufImportedImage> ImportSinglePlaneDrmRgbaImage(const Device& d
 
     return result;
 }
+#endif
 
 gboolean AppsinkProposeVideoMetaAllocation(GstAppSink*, GstQuery* query, gpointer) {
     if (query == nullptr || GST_QUERY_TYPE(query) != GST_QUERY_ALLOCATION) return FALSE;
@@ -1011,6 +1037,12 @@ gboolean AppsinkProposeVideoMetaAllocation(GstAppSink*, GstQuery* query, gpointe
 std::optional<DmabufImportedImage> ImportVaDmabufRgbaImage(const Device& device,
                                                            GstCaps* caps,
                                                            GstBuffer* buffer) {
+#if !HANABI_HAS_GST_DMA_DRM
+    (void)device;
+    (void)caps;
+    (void)buffer;
+    return std::nullopt;
+#else
     if (caps == nullptr || buffer == nullptr || gst_buffer_n_memory(buffer) != 1) {
         return std::nullopt;
     }
@@ -1054,8 +1086,10 @@ std::optional<DmabufImportedImage> ImportVaDmabufRgbaImage(const Device& device,
                                              QueryFdSize(fd).value_or(static_cast<off_t>(max_memory_size))),
                                          static_cast<uint32_t>(memory_offset + plane_offset),
                                          static_cast<uint32_t>(plane_stride));
+#endif
 }
 
+#if HANABI_HAS_GST_VA
 void CloseVaDescriptorFds(VADRMPRIMESurfaceDescriptor& descriptor) {
     for (uint32_t i = 0; i < descriptor.num_objects && i < 4; ++i) {
         if (descriptor.objects[i].fd >= 0) {
@@ -1064,10 +1098,17 @@ void CloseVaDescriptorFds(VADRMPRIMESurfaceDescriptor& descriptor) {
         }
     }
 }
+#endif
 
 std::optional<DmabufImportedImage> ExportVaMemoryRgbaImage(const Device& device,
                                                            GstCaps* caps,
                                                            GstBuffer* buffer) {
+#if !HANABI_HAS_GST_VA
+    (void)device;
+    (void)caps;
+    (void)buffer;
+    return std::nullopt;
+#else
     if (caps == nullptr || buffer == nullptr || gst_buffer_n_memory(buffer) == 0) {
         return std::nullopt;
     }
@@ -1146,6 +1187,7 @@ std::optional<DmabufImportedImage> ExportVaMemoryRgbaImage(const Device& device,
 
     CloseVaDescriptorFds(descriptor);
     return imported;
+#endif
 }
 
 } // namespace

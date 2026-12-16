@@ -17,11 +17,18 @@
 #include <gst/app/gstappsink.h>
 #include <gst/allocators/gstdmabuf.h>
 #include <gst/gst.h>
+#if HANABI_HAS_GST_VA
 #include <gst/va/gstvaallocator.h>
 #include <gst/va/gstvadisplay.h>
+#endif
 #include <gst/video/gstvideometa.h>
 #include <gst/video/video-frame.h>
+#ifndef HANABI_HAS_GST_DMA_DRM
+#define HANABI_HAS_GST_DMA_DRM GST_CHECK_VERSION(1, 24, 0)
+#endif
+#if HANABI_HAS_GST_DMA_DRM
 #include <gst/video/video-info-dma.h>
+#endif
 #include <gst/video/video.h>
 #include <unistd.h>
 #include <va/va.h>
@@ -134,6 +141,9 @@ bool StructureSupportsFormat(const GstStructure* structure, std::string_view exp
 }
 
 bool QueryVaMemoryBgraSupport() {
+#if !HANABI_HAS_GST_VA
+    return false;
+#else
     GstElementFactory* factory = gst_element_factory_find("vapostproc");
     if (factory == nullptr) return false;
 
@@ -162,6 +172,7 @@ bool QueryVaMemoryBgraSupport() {
     }
     gst_caps_unref(caps);
     return supported;
+#endif
 }
 
 bool HasCompatibleConsumerRgbDmabufFormat(bool consumer_formats_known,
@@ -172,6 +183,7 @@ bool HasCompatibleConsumerRgbDmabufFormat(bool consumer_formats_known,
     });
 }
 
+#if HANABI_HAS_GST_VA
 void CloseVaDescriptorFds(VADRMPRIMESurfaceDescriptor& descriptor) {
     for (uint32_t i = 0; i < descriptor.num_objects && i < 4; ++i) {
         if (descriptor.objects[i].fd >= 0) {
@@ -180,11 +192,20 @@ void CloseVaDescriptorFds(VADRMPRIMESurfaceDescriptor& descriptor) {
         }
     }
 }
+#endif
 
 bool PublishVaMemoryDmabufSample(VideoFrameSwapchain& swapchain, GstSample* sample,
                                  bool consumer_formats_known,
                                  std::span<const DmabufFormatModifier> consumer_formats,
                                  std::optional<std::string>& last_logged_signature) {
+#if !HANABI_HAS_GST_VA
+    (void)swapchain;
+    (void)sample;
+    (void)consumer_formats_known;
+    (void)consumer_formats;
+    (void)last_logged_signature;
+    return false;
+#else
     if (sample == nullptr) return false;
 
     GstCaps*   caps   = gst_sample_get_caps(sample);
@@ -332,6 +353,7 @@ bool PublishVaMemoryDmabufSample(VideoFrameSwapchain& swapchain, GstSample* samp
 
     CloseVaDescriptorFds(descriptor);
     return published;
+#endif
 }
 
 std::optional<DmabufCapsInfo> QueryVaDmabufPostprocCaps() {
@@ -371,6 +393,12 @@ std::optional<DmabufCapsInfo> QueryVaDmabufPostprocCaps() {
 std::optional<std::string>
 SelectDmabufDrmFormat(const DmabufCapsInfo& caps, bool consumer_formats_known,
                       std::span<const DmabufFormatModifier> consumer_formats) {
+#if !HANABI_HAS_GST_DMA_DRM
+    (void)caps;
+    (void)consumer_formats_known;
+    (void)consumer_formats;
+    return std::nullopt;
+#else
     for (const auto& drm_format : caps.drm_formats) {
         guint64       modifier = DRM_FORMAT_MOD_INVALID;
         const guint32 fourcc = gst_video_dma_drm_fourcc_from_string(drm_format.c_str(), &modifier);
@@ -381,8 +409,10 @@ SelectDmabufDrmFormat(const DmabufCapsInfo& caps, bool consumer_formats_known,
         return drm_format;
     }
     return std::nullopt;
+#endif
 }
 
+#if HANABI_HAS_GST_DMA_DRM
 std::optional<std::string> SelectedLinearDrmFormatFromCaps(GstCaps* caps, guint32 drm_fourcc) {
     if (caps == nullptr) return std::nullopt;
 
@@ -479,9 +509,16 @@ void LogDmabufSampleDiagnostics(GstCaps* caps, const GstVideoInfoDmaDrm& drm_inf
                      frame->planes[i].offset);
     }
 }
+#endif
 
 bool ParseDmabufSample(GstSample* sample, VideoDmabufFrame& frame,
                        std::optional<std::string>& last_logged_signature) {
+#if !HANABI_HAS_GST_DMA_DRM
+    (void)sample;
+    (void)frame;
+    (void)last_logged_signature;
+    return false;
+#else
     if (sample == nullptr) return false;
 
     GstCaps*   caps   = gst_sample_get_caps(sample);
@@ -592,6 +629,7 @@ bool ParseDmabufSample(GstSample* sample, VideoDmabufFrame& frame,
         last_logged_signature = std::move(signature);
     }
     return true;
+#endif
 }
 
 bool PublishShmSample(VideoFrameSwapchain& swapchain, GstSample* sample) {
