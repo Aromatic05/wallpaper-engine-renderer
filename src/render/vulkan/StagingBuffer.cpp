@@ -300,7 +300,7 @@ bool StagingBuffer::fillBuf(const StagingBufferRef& ref, size_t offset, size_t s
 void StagingBuffer::flushDirectWrites() {
     if (! m_direct_uma || ! m_dirty || ! m_stage_buf.handle) return;
     const VkDeviceSize begin = m_dirty_begin;
-    const VkDeviceSize size  = std::min(m_dirty_end, m_stage_buf.req_size) - begin;
+    const VkDeviceSize size  = std::min<VkDeviceSize>(m_dirty_end, m_stage_buf.req_size) - begin;
     if (size > 0) {
         (void)vmaFlushAllocation(
             m_device.vma_allocator(), m_stage_buf.handle.Allocation(), begin, size);
@@ -329,7 +329,8 @@ bool StagingBuffer::recordUpload(vvk::CommandBuffer& cmd) {
     }
     const VkDeviceSize copy_begin = created_gpu_buf ? 0 : m_dirty_begin;
     const VkDeviceSize copy_end =
-        created_gpu_buf ? m_stage_buf.req_size : std::min(m_dirty_end, m_stage_buf.req_size);
+        created_gpu_buf ? m_stage_buf.req_size
+                        : std::min<VkDeviceSize>(m_dirty_end, m_stage_buf.req_size);
     if (copy_end > copy_begin) {
         const VkDeviceSize copy_size = copy_end - copy_begin;
         VVK_CHECK_BOOL_RE(vmaFlushAllocation(
