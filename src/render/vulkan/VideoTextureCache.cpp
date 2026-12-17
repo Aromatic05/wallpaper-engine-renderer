@@ -1028,11 +1028,13 @@ std::optional<DmabufImportedImage> ImportSinglePlaneDrmRgbaImage(const Device& d
 }
 #endif
 
+#if GST_CHECK_VERSION(1, 24, 0)
 gboolean AppsinkProposeVideoMetaAllocation(GstAppSink*, GstQuery* query, gpointer) {
     if (query == nullptr || GST_QUERY_TYPE(query) != GST_QUERY_ALLOCATION) return FALSE;
     gst_query_add_allocation_meta(query, GST_VIDEO_META_API_TYPE, nullptr);
     return TRUE;
 }
+#endif
 
 std::optional<DmabufImportedImage> ImportVaDmabufRgbaImage(const Device& device,
                                                            GstCaps* caps,
@@ -1396,6 +1398,7 @@ bool VideoTextureCache::startPipelineOnce(Entry& entry) {
     }
 
     g_object_set(entry.source_elem, "stream", entry.memory_stream, nullptr);
+#if GST_CHECK_VERSION(1, 24, 0)
     if (entry.pipeline_mode == VideoPipelineMode::VaMemoryBgra && ! entry.va_direct_caps.empty()) {
         // GstVaPostProc requires downstream to advertise GstVideoMeta before it will allocate
         // DMA-BUF output. Use the callback API so appsink does not emit a signal for every frame.
@@ -1403,6 +1406,7 @@ bool VideoTextureCache::startPipelineOnce(Entry& entry) {
         callbacks.propose_allocation = AppsinkProposeVideoMetaAllocation;
         gst_app_sink_set_callbacks(GST_APP_SINK(entry.appsink_elem), &callbacks, nullptr, nullptr);
     }
+#endif
     LOG_VERBOSE("VideoTexturePipeline key='%s' backend='%s' source=giostreamsrc bytes=%zu desc='%s'",
                 entry.key.c_str(),
                 pipeline_config.name,

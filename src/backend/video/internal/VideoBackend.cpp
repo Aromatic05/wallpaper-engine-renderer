@@ -655,11 +655,13 @@ bool PublishShmSample(VideoFrameSwapchain& swapchain, GstSample* sample) {
     return published;
 }
 
+#if GST_CHECK_VERSION(1, 24, 0)
 gboolean OnAppSinkProposeAllocation(GstAppSink*, GstQuery* query, gpointer) {
     if (query == nullptr) return FALSE;
     gst_query_add_allocation_meta(query, GST_VIDEO_META_API_TYPE, nullptr);
     return TRUE;
 }
+#endif
 
 } // namespace
 
@@ -1108,9 +1110,11 @@ Result<void> VideoBackend::createPipeline(PipelineMode mode) {
                                      "video backend video sink is missing appsink");
     }
 
+#if GST_CHECK_VERSION(1, 24, 0)
     GstAppSinkCallbacks callbacks {};
     callbacks.propose_allocation = OnAppSinkProposeAllocation;
     gst_app_sink_set_callbacks(GST_APP_SINK(m_appsink), &callbacks, nullptr, nullptr);
+#endif
     g_object_set(m_appsink, "emit-signals", FALSE, nullptr);
 
     g_object_set(m_pipeline,
