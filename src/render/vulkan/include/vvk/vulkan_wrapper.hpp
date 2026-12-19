@@ -176,6 +176,7 @@ struct DeviceDispatch : InstanceDispatch {
     PFN_vkGetFenceStatus                      vkGetFenceStatus {};
     PFN_vkGetImageDrmFormatModifierPropertiesEXT vkGetImageDrmFormatModifierPropertiesEXT {};
     PFN_vkGetImageMemoryRequirements          vkGetImageMemoryRequirements {};
+    PFN_vkGetImageMemoryRequirements2         vkGetImageMemoryRequirements2 {};
     PFN_vkGetImageSubresourceLayout           vkGetImageSubresourceLayout {};
     PFN_vkGetMemoryFdKHR                      vkGetMemoryFdKHR {};
     PFN_vkGetPipelineExecutablePropertiesKHR  vkGetPipelineExecutablePropertiesKHR {};
@@ -495,6 +496,8 @@ public:
     Queue GetQueue(uint32_t family_index) const noexcept;
 
     VkMemoryRequirements GetImageMemoryRequirements(VkImage image) const noexcept;
+    void GetImageMemoryRequirements2(VkImage image, VkMemoryRequirements2& requirements) const
+        noexcept;
 
     VkResult AllocateMemory(const VkMemoryAllocateInfo& ai, DeviceMemory&) const noexcept;
 

@@ -174,6 +174,7 @@ bool Load(VkDevice device, DeviceDispatch& dld) noexcept {
     X(vkGetFenceStatus);
     X(vkGetImageDrmFormatModifierPropertiesEXT);
     X(vkGetImageMemoryRequirements);
+    X(vkGetImageMemoryRequirements2);
     X(vkGetImageSubresourceLayout);
     X(vkGetMemoryFdKHR);
     X(vkGetQueryPoolResults);
@@ -362,6 +363,16 @@ VkMemoryRequirements Device::GetImageMemoryRequirements(VkImage image) const noe
     VkMemoryRequirements requirements;
     dld->vkGetImageMemoryRequirements(handle, image, &requirements);
     return requirements;
+}
+
+void Device::GetImageMemoryRequirements2(VkImage image,
+                                         VkMemoryRequirements2& requirements) const noexcept {
+    const VkImageMemoryRequirementsInfo2 info {
+        .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_REQUIREMENTS_INFO_2,
+        .pNext = nullptr,
+        .image = image,
+    };
+    dld->vkGetImageMemoryRequirements2(handle, &info, &requirements);
 }
 
 VkResult Device::AllocateMemory(const VkMemoryAllocateInfo& ai, DeviceMemory& mem) const noexcept {
