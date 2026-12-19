@@ -468,6 +468,7 @@ std::optional<ExImageParameters> CreateExImage(uint32_t width, uint32_t height, 
 
         const bool use_dedicated = dedicated_reqs.requiresDedicatedAllocation ||
                                    dedicated_reqs.prefersDedicatedAllocation;
+        image.dedicated = export_external_fd && use_dedicated;
         VkMemoryDedicatedAllocateInfo dedicated_info {
             .sType  = VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO,
             .pNext  = nullptr,
