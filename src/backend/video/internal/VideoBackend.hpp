@@ -24,11 +24,8 @@ namespace wallpaper
 class VideoOutputBinding;
 class VideoOutputSource;
 class VideoFrameSwapchain;
-struct VideoBackendProbeCallbacks;
 
 class VideoBackend final : public ContentBackend {
-    friend struct VideoBackendProbeCallbacks;
-
 public:
     explicit VideoBackend(const BackendContext& context);
     ~VideoBackend() override;

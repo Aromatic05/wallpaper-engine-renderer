@@ -748,111 +748,113 @@ gboolean OnAppSinkProposeAllocation(GstAppSink*, GstQuery* query, gpointer) {
 
 } // namespace
 
-struct VideoBackendProbeCallbacks {
-    static GstPadProbeReturn OnVaFillMode(GstPad*           pad,
-                                          GstPadProbeInfo* info,
-                                          gpointer         user_data) {
-        auto* backend = static_cast<VideoBackend*>(user_data);
-        if (! backend || ! info || (info->type & GST_PAD_PROBE_TYPE_BUFFER) == 0 ||
-            ! backend->m_renderBinding) {
-            return GST_PAD_PROBE_OK;
-        }
-        const auto& renderInfo = backend->m_renderBinding->renderInitInfo();
-        if (renderInfo.width == 0 || renderInfo.height == 0) return GST_PAD_PROBE_OK;
-
-        std::uint32_t sourceWidth  = 0;
-        std::uint32_t sourceHeight = 0;
-        double        pixelAspect  = 1.0;
-        GstCaps*      caps         = gst_pad_get_current_caps(pad);
-        if (caps != nullptr) {
-            GstVideoInfo videoInfo;
-            if (gst_video_info_from_caps(&videoInfo, caps) &&
-                GST_VIDEO_INFO_WIDTH(&videoInfo) > 0 && GST_VIDEO_INFO_HEIGHT(&videoInfo) > 0) {
-                sourceWidth  = static_cast<std::uint32_t>(GST_VIDEO_INFO_WIDTH(&videoInfo));
-                sourceHeight = static_cast<std::uint32_t>(GST_VIDEO_INFO_HEIGHT(&videoInfo));
-                if (GST_VIDEO_INFO_PAR_N(&videoInfo) > 0 && GST_VIDEO_INFO_PAR_D(&videoInfo) > 0) {
-                    pixelAspect = static_cast<double>(GST_VIDEO_INFO_PAR_N(&videoInfo)) /
-                                  static_cast<double>(GST_VIDEO_INFO_PAR_D(&videoInfo));
-                }
-            }
-            gst_caps_unref(caps);
-        }
-
-        if (backend->m_fillMode != FillMode::ASPECTCROP) return GST_PAD_PROBE_OK;
-        const auto cropRegion = ComputeCoverCropRegion(sourceWidth,
-                                                        sourceHeight,
-                                                        pixelAspect,
-                                                        renderInfo.width,
-                                                        renderInfo.height);
-        if (! cropRegion.has_value()) return GST_PAD_PROBE_OK;
-
-        GstBuffer* buffer = gst_pad_probe_info_get_buffer(info);
-        if (buffer == nullptr) return GST_PAD_PROBE_OK;
-        if (! gst_buffer_is_writable(buffer)) {
-            GstBuffer* writable = gst_buffer_make_writable(buffer);
-            if (writable == nullptr) return GST_PAD_PROBE_OK;
-            GST_PAD_PROBE_INFO_DATA(info) = writable;
-            buffer                        = writable;
-        }
-
-        GstVideoCropMeta* meta = gst_buffer_get_video_crop_meta(buffer);
-        if (meta == nullptr) meta = gst_buffer_add_video_crop_meta(buffer);
-        if (meta != nullptr) {
-            meta->x      = cropRegion->x;
-            meta->y      = cropRegion->y;
-            meta->width  = cropRegion->width;
-            meta->height = cropRegion->height;
-        }
-        return GST_PAD_PROBE_OK;
-    }
-
-    static GstPadProbeReturn OnCenterFill(GstPad*           pad,
-                                          GstPadProbeInfo* info,
-                                          gpointer         user_data) {
-        auto* backend = static_cast<VideoBackend*>(user_data);
-        if (! backend || ! info || (info->type & GST_PAD_PROBE_TYPE_BUFFER) == 0 ||
-            ! backend->m_renderBinding) {
-            return GST_PAD_PROBE_OK;
-        }
-        const auto& renderInfo = backend->m_renderBinding->renderInitInfo();
-        if (renderInfo.width == 0 || renderInfo.height == 0) return GST_PAD_PROBE_OK;
-
-        std::uint32_t sourceWidth  = 0;
-        std::uint32_t sourceHeight = 0;
-        GstCaps*      caps         = gst_pad_get_current_caps(pad);
-        if (caps != nullptr) {
-            GstVideoInfo videoInfo;
-            if (gst_video_info_from_caps(&videoInfo, caps) &&
-                GST_VIDEO_INFO_WIDTH(&videoInfo) > 0 && GST_VIDEO_INFO_HEIGHT(&videoInfo) > 0) {
-                sourceWidth  = static_cast<std::uint32_t>(GST_VIDEO_INFO_WIDTH(&videoInfo));
-                sourceHeight = static_cast<std::uint32_t>(GST_VIDEO_INFO_HEIGHT(&videoInfo));
-            }
-            gst_caps_unref(caps);
-        }
-
-        gint left   = 0;
-        gint right  = 0;
-        gint top    = 0;
-        gint bottom = 0;
-        if (sourceWidth > 0 && sourceHeight > 0) {
-            const gint diffWidth  = static_cast<gint>(sourceWidth) -
-                                    static_cast<gint>(renderInfo.width);
-            const gint diffHeight = static_cast<gint>(sourceHeight) -
-                                    static_cast<gint>(renderInfo.height);
-            left   = diffWidth / 2;
-            right  = diffWidth - left;
-            top    = diffHeight / 2;
-            bottom = diffHeight - top;
-        }
-
-        auto* box = GST_ELEMENT(GST_OBJECT_PARENT(pad));
-        if (box != nullptr) {
-            g_object_set(
-                box, "left", left, "right", right, "top", top, "bottom", bottom, nullptr);
-        }
-        return GST_PAD_PROBE_OK;
-    }
+struct VideoFillProbeContext {
+    std::uint32_t targetWidth { 0 };
+    std::uint32_t targetHeight { 0 };
 };
+
+void DestroyVideoFillProbeContext(gpointer data) {
+    delete static_cast<VideoFillProbeContext*>(data);
+}
+
+GstPadProbeReturn OnVaFillModeProbe(GstPad*           pad,
+                                    GstPadProbeInfo* info,
+                                    gpointer         user_data) {
+    const auto* probe = static_cast<const VideoFillProbeContext*>(user_data);
+    if (! probe || ! info || (info->type & GST_PAD_PROBE_TYPE_BUFFER) == 0 ||
+        probe->targetWidth == 0 || probe->targetHeight == 0) {
+        return GST_PAD_PROBE_OK;
+    }
+
+    std::uint32_t sourceWidth  = 0;
+    std::uint32_t sourceHeight = 0;
+    double        pixelAspect  = 1.0;
+    GstCaps*      caps         = gst_pad_get_current_caps(pad);
+    if (caps != nullptr) {
+        GstVideoInfo videoInfo;
+        if (gst_video_info_from_caps(&videoInfo, caps) &&
+            GST_VIDEO_INFO_WIDTH(&videoInfo) > 0 && GST_VIDEO_INFO_HEIGHT(&videoInfo) > 0) {
+            sourceWidth  = static_cast<std::uint32_t>(GST_VIDEO_INFO_WIDTH(&videoInfo));
+            sourceHeight = static_cast<std::uint32_t>(GST_VIDEO_INFO_HEIGHT(&videoInfo));
+            if (GST_VIDEO_INFO_PAR_N(&videoInfo) > 0 && GST_VIDEO_INFO_PAR_D(&videoInfo) > 0) {
+                pixelAspect = static_cast<double>(GST_VIDEO_INFO_PAR_N(&videoInfo)) /
+                              static_cast<double>(GST_VIDEO_INFO_PAR_D(&videoInfo));
+            }
+        }
+        gst_caps_unref(caps);
+    }
+
+    const auto cropRegion = ComputeCoverCropRegion(sourceWidth,
+                                                    sourceHeight,
+                                                    pixelAspect,
+                                                    probe->targetWidth,
+                                                    probe->targetHeight);
+    if (! cropRegion.has_value()) return GST_PAD_PROBE_OK;
+
+    GstBuffer* buffer = gst_pad_probe_info_get_buffer(info);
+    if (buffer == nullptr) return GST_PAD_PROBE_OK;
+    if (! gst_buffer_is_writable(buffer)) {
+        GstBuffer* writable = gst_buffer_make_writable(buffer);
+        if (writable == nullptr) return GST_PAD_PROBE_OK;
+        GST_PAD_PROBE_INFO_DATA(info) = writable;
+        buffer                        = writable;
+    }
+
+    GstVideoCropMeta* meta = gst_buffer_get_video_crop_meta(buffer);
+    if (meta == nullptr) meta = gst_buffer_add_video_crop_meta(buffer);
+    if (meta != nullptr) {
+        meta->x      = cropRegion->x;
+        meta->y      = cropRegion->y;
+        meta->width  = cropRegion->width;
+        meta->height = cropRegion->height;
+    }
+    return GST_PAD_PROBE_OK;
+}
+
+GstPadProbeReturn OnCenterFillProbe(GstPad*           pad,
+                                    GstPadProbeInfo* info,
+                                    gpointer         user_data) {
+    const auto* probe = static_cast<const VideoFillProbeContext*>(user_data);
+    if (! probe || ! info || (info->type & GST_PAD_PROBE_TYPE_BUFFER) == 0 ||
+        probe->targetWidth == 0 || probe->targetHeight == 0) {
+        return GST_PAD_PROBE_OK;
+    }
+
+    std::uint32_t sourceWidth  = 0;
+    std::uint32_t sourceHeight = 0;
+    GstCaps*      caps         = gst_pad_get_current_caps(pad);
+    if (caps != nullptr) {
+        GstVideoInfo videoInfo;
+        if (gst_video_info_from_caps(&videoInfo, caps) &&
+            GST_VIDEO_INFO_WIDTH(&videoInfo) > 0 && GST_VIDEO_INFO_HEIGHT(&videoInfo) > 0) {
+            sourceWidth  = static_cast<std::uint32_t>(GST_VIDEO_INFO_WIDTH(&videoInfo));
+            sourceHeight = static_cast<std::uint32_t>(GST_VIDEO_INFO_HEIGHT(&videoInfo));
+        }
+        gst_caps_unref(caps);
+    }
+
+    gint left   = 0;
+    gint right  = 0;
+    gint top    = 0;
+    gint bottom = 0;
+    if (sourceWidth > 0 && sourceHeight > 0) {
+        const gint diffWidth  = static_cast<gint>(sourceWidth) -
+                                static_cast<gint>(probe->targetWidth);
+        const gint diffHeight = static_cast<gint>(sourceHeight) -
+                                static_cast<gint>(probe->targetHeight);
+        left   = diffWidth / 2;
+        right  = diffWidth - left;
+        top    = diffHeight / 2;
+        bottom = diffHeight - top;
+    }
+
+    auto* box = GST_ELEMENT(GST_OBJECT_PARENT(pad));
+    if (box != nullptr) {
+        g_object_set(
+            box, "left", left, "right", right, "top", top, "bottom", bottom, nullptr);
+    }
+    return GST_PAD_PROBE_OK;
+}
 
 VideoBackend::VideoBackend(const BackendContext& context)
     : m_context(context), m_sharedState(std::make_shared<SharedState>()) {
@@ -1375,11 +1377,15 @@ Result<void> VideoBackend::createPipeline(PipelineMode mode) {
         if (postprocElement != nullptr) {
             GstPad* sinkPad = gst_element_get_static_pad(postprocElement, "sink");
             if (sinkPad != nullptr) {
-                gst_pad_add_probe(sinkPad,
-                                  GST_PAD_PROBE_TYPE_BUFFER,
-                                  VideoBackendProbeCallbacks::OnVaFillMode,
-                                  this,
-                                  nullptr);
+                auto* context =
+                    new VideoFillProbeContext { targetWidth, targetHeight };
+                if (gst_pad_add_probe(sinkPad,
+                                      GST_PAD_PROBE_TYPE_BUFFER,
+                                      OnVaFillModeProbe,
+                                      context,
+                                      DestroyVideoFillProbeContext) == 0) {
+                    DestroyVideoFillProbeContext(context);
+                }
                 gst_object_unref(sinkPad);
             }
             gst_object_unref(postprocElement);
@@ -1390,11 +1396,15 @@ Result<void> VideoBackend::createPipeline(PipelineMode mode) {
         if (boxElement != nullptr) {
             GstPad* sinkPad = gst_element_get_static_pad(boxElement, "sink");
             if (sinkPad != nullptr) {
-                gst_pad_add_probe(sinkPad,
-                                  GST_PAD_PROBE_TYPE_BUFFER,
-                                  VideoBackendProbeCallbacks::OnCenterFill,
-                                  this,
-                                  nullptr);
+                auto* context =
+                    new VideoFillProbeContext { targetWidth, targetHeight };
+                if (gst_pad_add_probe(sinkPad,
+                                      GST_PAD_PROBE_TYPE_BUFFER,
+                                      OnCenterFillProbe,
+                                      context,
+                                      DestroyVideoFillProbeContext) == 0) {
+                    DestroyVideoFillProbeContext(context);
+                }
                 gst_object_unref(sinkPad);
             }
             gst_object_unref(boxElement);
