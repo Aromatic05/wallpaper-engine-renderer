@@ -342,8 +342,8 @@ void RunDmabufPipelineTest(const WorkshopFixture& fixture) {
     assert(frame.drm_modifier == selectedModifier);
     we_frame_release(&frame);
 
-    constexpr std::uint32_t resizedWidth  = 24;
-    constexpr std::uint32_t resizedHeight = 12;
+    constexpr std::uint32_t resizedWidth  = 32;
+    constexpr std::uint32_t resizedHeight = 16;
     RequireSessionSuccess(session,
                           we_session_resize_output(session, resizedWidth, resizedHeight),
                           "resize DMA-BUF output while playing");
@@ -371,6 +371,58 @@ void RunDmabufPipelineTest(const WorkshopFixture& fixture) {
     we_session_destroy(session);
 }
 
+void RunFillModePipelineTest(const WorkshopFixture& fixture, bool prefer_dmabuf) {
+    if (prefer_dmabuf && ! PostprocAdvertisesCompatibleDmabufFormat()) {
+        std::fprintf(stderr,
+                     "video-pipeline-test: skip DMA-BUF fill modes: no compatible vapostproc "
+                     "RGB format\n");
+        return;
+    }
+
+    const we_fill_mode_v1 modes[] = {
+        WE_FILL_MODE_ASPECT_CROP,
+        WE_FILL_MODE_ASPECT_FIT,
+        WE_FILL_MODE_STRETCH,
+        WE_FILL_MODE_CENTER,
+    };
+    constexpr std::uint32_t targetWidth  = 32;
+    constexpr std::uint32_t targetHeight = 16;
+
+    for (const we_fill_mode_v1 fill_mode : modes) {
+        we_session_t* session =
+            we_session_create_with_cache_path("/tmp/we-renderer-video-fill-mode-test-cache");
+        assert(session != nullptr);
+
+        we_source_v1 source {};
+        source.size    = static_cast<std::uint32_t>(sizeof(source));
+        source.version = 1;
+        source.uri     = fixture.dir.c_str();
+        RequireSessionSuccess(
+            session, we_session_set_source(session, &source), "set fill-mode source");
+
+        we_render_config_v1 config {};
+        config.size               = sizeof(config);
+        config.version            = 1;
+        config.width              = targetWidth;
+        config.height             = targetHeight;
+        config.prefer_dmabuf      = prefer_dmabuf;
+        config.allow_shm_fallback = ! prefer_dmabuf;
+        config.fill_mode          = fill_mode;
+        RequireSessionSuccess(
+            session, we_session_set_render_config(session, &config), "set fill-mode render config");
+        RequireSessionSuccess(session, we_session_play(session), "play fill-mode video");
+
+        we_frame_v1 frame =
+            WaitForFrame(session, prefer_dmabuf ? WE_FRAME_KIND_DMABUF : WE_FRAME_KIND_SHM);
+        assert(frame.width == targetWidth);
+        assert(frame.height == targetHeight);
+        we_frame_release(&frame);
+
+        assert(we_session_stop(session) == 0);
+        we_session_destroy(session);
+    }
+}
+
 void RunForcedVaMemoryDmabufPipelineTest(const WorkshopFixture& fixture) {
     const char* previous = std::getenv("WE_VIDEO_FORCE_VA_MEMORY_EXPORT");
     const std::optional<std::string> saved =
@@ -390,6 +442,8 @@ int main() {
     WorkshopFixture webm_fixture("webm", "clip.webm", kFixtureWebmBase64);
     RunShmPipelineTest(mp4_fixture);
     RunShmPipelineTest(webm_fixture);
+    RunFillModePipelineTest(mp4_fixture, false);
+    RunFillModePipelineTest(mp4_fixture, true);
     RunDmabufPipelineTest(mp4_fixture);
     RunForcedVaMemoryDmabufPipelineTest(mp4_fixture);
     return 0;

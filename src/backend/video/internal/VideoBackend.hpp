@@ -1,5 +1,6 @@
 #pragma once
 
+#include "common/Type.hpp"
 #include "common/result/Result.hpp"
 #include "runtime/backend/BackendContext.hpp"
 #include "runtime/backend/BackendReadyState.hpp"
@@ -23,8 +24,11 @@ namespace wallpaper
 class VideoOutputBinding;
 class VideoOutputSource;
 class VideoFrameSwapchain;
+struct VideoBackendProbeCallbacks;
 
 class VideoBackend final : public ContentBackend {
+    friend struct VideoBackendProbeCallbacks;
+
 public:
     explicit VideoBackend(const BackendContext& context);
     ~VideoBackend() override;
@@ -98,5 +102,8 @@ private:
     bool                               m_eos { false };
     float                              m_volume { 1.0f };
     float                              m_speed { 1.0f };
+    FillMode                           m_fillMode { FillMode::ASPECTCROP };
+    std::uint32_t                      m_sourceWidth { 0 };
+    std::uint32_t                      m_sourceHeight { 0 };
 };
 } // namespace wallpaper
