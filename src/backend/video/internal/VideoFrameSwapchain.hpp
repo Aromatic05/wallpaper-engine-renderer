@@ -83,6 +83,7 @@ private:
         handle.drm_modifier = ExHandle::INVALID_DRM_MODIFIER;
         handle.n_planes = 0;
         handle.premultiplied = false;
+        handle.dedicated = false;
     }
 };
 } // namespace wallpaper

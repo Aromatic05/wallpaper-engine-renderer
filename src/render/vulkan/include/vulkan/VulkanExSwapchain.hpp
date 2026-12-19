@@ -48,6 +48,7 @@ public:
             handle.drm_modifier = h.image.drm_modifier;
             handle.n_planes = h.image.n_planes;
             handle.premultiplied = h.image.premultiplied;
+            handle.dedicated = h.image.dedicated;
             handle.planes = h.image.planes;
         }
         m_presented  = &m_handles[0].handle;

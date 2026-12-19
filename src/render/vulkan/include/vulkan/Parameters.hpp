@@ -64,6 +64,7 @@ struct ExImageParameters : NoCopy {
     uint64_t                         drm_modifier { ExHandle::INVALID_DRM_MODIFIER };
     uint32_t                         n_planes { 0 };
     bool                             premultiplied { false };
+    bool                             dedicated { false };
     std::array<ExPlane, ExHandle::MAX_PLANES> planes {};
 
     ExImageParameters();
