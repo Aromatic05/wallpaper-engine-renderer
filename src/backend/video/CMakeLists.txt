@@ -6,6 +6,7 @@ if(BUILD_WEVIDEO)
         gstreamer-app-1.0
         gstreamer-allocators-1.0
         gstreamer-video-1.0
+        gstreamer-pbutils-1.0
         libva
         libdrm)
     pkg_check_modules(GSTREAMER_VA QUIET gstreamer-va-1.0)
