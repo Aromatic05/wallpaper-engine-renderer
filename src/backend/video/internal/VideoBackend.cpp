@@ -1258,7 +1258,9 @@ Result<void> VideoBackend::createPipeline(PipelineMode mode) {
 
     std::string pinnedInputCaps;
     if (m_sourceWidth > 0 && m_sourceHeight > 0) {
-        pinnedInputCaps = "capsfilter caps=\"video/x-raw,width=(int)" +
+        // (ANY) keeps hardware memory features (VAMemory/DMABuf) negotiable while
+        // pinning the decoder's native dimensions before fill-mode scaling.
+        pinnedInputCaps = "capsfilter caps=\"video/x-raw(ANY),width=(int)" +
                           std::to_string(m_sourceWidth) + ",height=(int)" +
                           std::to_string(m_sourceHeight) + "\" ! ";
     }
