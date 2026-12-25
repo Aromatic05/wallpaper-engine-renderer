@@ -381,6 +381,16 @@ int32_t we_session_set_render_config(we_session_t* session, const we_render_conf
         // Web can prefer dma-buf while still falling back to SHM on CPU paint.
     }
 
+    if (state->sourceType == wallpaper::BackendType::WEScene ||
+        state->sourceType == wallpaper::BackendType::Video) {
+        auto fillResult = state->session->setProperty(
+            wallpaper::WE_SCENE_PROPERTY_FILLMODE,
+            scene_fill_mode(parsed_config->fill_mode));
+        if (! fillResult) {
+            return to_error_with_diagnostic(state, "abi.render-config.fill-mode", fillResult);
+        }
+    }
+
     state->renderInitInfo.enable_valid_layer = parsed_config->enable_valid_layer;
 #if defined(__APPLE__)
     if (state->metalLayer != nullptr && state->sourceType == wallpaper::BackendType::WEScene) {

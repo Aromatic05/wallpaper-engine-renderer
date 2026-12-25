@@ -163,7 +163,8 @@ typedef struct we_render_config_v1 {
     // counts or devices without sample-rate shading fall back to 1x. Web/video return NotSupported
     // for values above 1.
     uint32_t msaa_samples;
-    // Optional scene framing mode. Omitted fields preserve the legacy Aspect Crop default.
+    // Optional scene/video framing mode. Omitted fields preserve the legacy Aspect Crop
+    // default.
     we_fill_mode_v1 fill_mode;
     // Optional clockwise display transform for the exported frame. The producer leaves the
     // pixels in their render orientation; consumers apply this transform when presenting them.

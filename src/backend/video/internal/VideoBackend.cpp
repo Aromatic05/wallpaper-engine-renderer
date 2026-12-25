@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <array>
 #include <cinttypes>
+#include <cmath>
 #include <cstdlib>
 #include <cstring>
 #include <optional>
@@ -17,6 +18,7 @@
 #include <gst/app/gstappsink.h>
 #include <gst/allocators/gstdmabuf.h>
 #include <gst/gst.h>
+#include <gst/pbutils/pbutils.h>
 #if HANABI_HAS_GST_VA
 #include <gst/va/gstvaallocator.h>
 #include <gst/va/gstvadisplay.h>
@@ -48,6 +50,87 @@ Result<void> unsupportedDmabuf(std::string_view reason) {
                                  "DMA-BUF video output requires GStreamer VA post-processing with "
                                  "a compatible RGB format: " +
                                      std::string(reason));
+}
+
+struct VideoCropRegion {
+    std::uint32_t x { 0 };
+    std::uint32_t y { 0 };
+    std::uint32_t width { 0 };
+    std::uint32_t height { 0 };
+};
+
+bool ProbeVideoDimensions(const std::string& uri,
+                          std::uint32_t&     width,
+                          std::uint32_t&     height) {
+    GError* discovererError = nullptr;
+    GstDiscoverer* discoverer = gst_discoverer_new(5 * GST_SECOND, &discovererError);
+    if (discoverer == nullptr) {
+        if (discovererError != nullptr) g_error_free(discovererError);
+        return false;
+    }
+
+    GError* infoError = nullptr;
+    GstDiscovererInfo* info = gst_discoverer_discover_uri(discoverer, uri.c_str(), &infoError);
+    gst_object_unref(discoverer);
+    if (infoError != nullptr) g_error_free(infoError);
+    if (info == nullptr) return false;
+
+    bool found = false;
+    GList* videoStreams = gst_discoverer_info_get_video_streams(info);
+    for (GList* item = videoStreams; item != nullptr; item = item->next) {
+        auto* videoInfo = GST_DISCOVERER_VIDEO_INFO(item->data);
+        if (videoInfo == nullptr) continue;
+        const guint videoWidth  = gst_discoverer_video_info_get_width(videoInfo);
+        const guint videoHeight = gst_discoverer_video_info_get_height(videoInfo);
+        if (videoWidth > 0 && videoHeight > 0) {
+            width  = static_cast<std::uint32_t>(videoWidth);
+            height = static_cast<std::uint32_t>(videoHeight);
+            found  = true;
+            break;
+        }
+    }
+    gst_discoverer_stream_info_list_free(videoStreams);
+    gst_discoverer_info_unref(info);
+    return found;
+}
+
+std::optional<VideoCropRegion> ComputeCoverCropRegion(std::uint32_t sourceWidth,
+                                                      std::uint32_t sourceHeight,
+                                                      double        pixelAspectRatio,
+                                                      std::uint32_t targetWidth,
+                                                      std::uint32_t targetHeight) {
+    if (sourceWidth == 0 || sourceHeight == 0 || targetWidth == 0 || targetHeight == 0) {
+        return std::nullopt;
+    }
+    if (! std::isfinite(pixelAspectRatio) || pixelAspectRatio <= 0.0) {
+        pixelAspectRatio = 1.0;
+    }
+
+    const auto clampExtent = [](double value, std::uint32_t limit) {
+        const double clamped = std::clamp(value, 1.0, static_cast<double>(limit));
+        return static_cast<std::uint32_t>(std::lround(clamped));
+    };
+
+    const double sourceAspect =
+        static_cast<double>(sourceWidth) * pixelAspectRatio / sourceHeight;
+    const double targetAspect =
+        static_cast<double>(targetWidth) / static_cast<double>(targetHeight);
+    std::uint32_t cropWidth  = sourceWidth;
+    std::uint32_t cropHeight = sourceHeight;
+    if (sourceAspect > targetAspect) {
+        cropWidth = clampExtent(static_cast<double>(sourceHeight) * targetAspect /
+                                    pixelAspectRatio,
+                                sourceWidth);
+    } else if (sourceAspect < targetAspect) {
+        cropHeight = clampExtent(static_cast<double>(sourceWidth) * pixelAspectRatio /
+                                     targetAspect,
+                                 sourceHeight);
+    }
+    if (cropWidth == sourceWidth && cropHeight == sourceHeight) return std::nullopt;
+    return VideoCropRegion { (sourceWidth - cropWidth) / 2,
+                             (sourceHeight - cropHeight) / 2,
+                             cropWidth,
+                             cropHeight };
 }
 
 std::string EscapeGstPropertyString(std::string_view value) {
@@ -665,6 +748,114 @@ gboolean OnAppSinkProposeAllocation(GstAppSink*, GstQuery* query, gpointer) {
 
 } // namespace
 
+struct VideoFillProbeContext {
+    std::uint32_t targetWidth { 0 };
+    std::uint32_t targetHeight { 0 };
+};
+
+void DestroyVideoFillProbeContext(gpointer data) {
+    delete static_cast<VideoFillProbeContext*>(data);
+}
+
+GstPadProbeReturn OnVaFillModeProbe(GstPad*           pad,
+                                    GstPadProbeInfo* info,
+                                    gpointer         user_data) {
+    const auto* probe = static_cast<const VideoFillProbeContext*>(user_data);
+    if (! probe || ! info || (info->type & GST_PAD_PROBE_TYPE_BUFFER) == 0 ||
+        probe->targetWidth == 0 || probe->targetHeight == 0) {
+        return GST_PAD_PROBE_OK;
+    }
+
+    std::uint32_t sourceWidth  = 0;
+    std::uint32_t sourceHeight = 0;
+    double        pixelAspect  = 1.0;
+    GstCaps*      caps         = gst_pad_get_current_caps(pad);
+    if (caps != nullptr) {
+        GstVideoInfo videoInfo;
+        if (gst_video_info_from_caps(&videoInfo, caps) &&
+            GST_VIDEO_INFO_WIDTH(&videoInfo) > 0 && GST_VIDEO_INFO_HEIGHT(&videoInfo) > 0) {
+            sourceWidth  = static_cast<std::uint32_t>(GST_VIDEO_INFO_WIDTH(&videoInfo));
+            sourceHeight = static_cast<std::uint32_t>(GST_VIDEO_INFO_HEIGHT(&videoInfo));
+            if (GST_VIDEO_INFO_PAR_N(&videoInfo) > 0 && GST_VIDEO_INFO_PAR_D(&videoInfo) > 0) {
+                pixelAspect = static_cast<double>(GST_VIDEO_INFO_PAR_N(&videoInfo)) /
+                              static_cast<double>(GST_VIDEO_INFO_PAR_D(&videoInfo));
+            }
+        }
+        gst_caps_unref(caps);
+    }
+
+    const auto cropRegion = ComputeCoverCropRegion(sourceWidth,
+                                                    sourceHeight,
+                                                    pixelAspect,
+                                                    probe->targetWidth,
+                                                    probe->targetHeight);
+    if (! cropRegion.has_value()) return GST_PAD_PROBE_OK;
+
+    GstBuffer* buffer = gst_pad_probe_info_get_buffer(info);
+    if (buffer == nullptr) return GST_PAD_PROBE_OK;
+    if (! gst_buffer_is_writable(buffer)) {
+        GstBuffer* writable = gst_buffer_make_writable(buffer);
+        if (writable == nullptr) return GST_PAD_PROBE_OK;
+        GST_PAD_PROBE_INFO_DATA(info) = writable;
+        buffer                        = writable;
+    }
+
+    GstVideoCropMeta* meta = gst_buffer_get_video_crop_meta(buffer);
+    if (meta == nullptr) meta = gst_buffer_add_video_crop_meta(buffer);
+    if (meta != nullptr) {
+        meta->x      = cropRegion->x;
+        meta->y      = cropRegion->y;
+        meta->width  = cropRegion->width;
+        meta->height = cropRegion->height;
+    }
+    return GST_PAD_PROBE_OK;
+}
+
+GstPadProbeReturn OnCenterFillProbe(GstPad*           pad,
+                                    GstPadProbeInfo* info,
+                                    gpointer         user_data) {
+    const auto* probe = static_cast<const VideoFillProbeContext*>(user_data);
+    if (! probe || ! info || (info->type & GST_PAD_PROBE_TYPE_BUFFER) == 0 ||
+        probe->targetWidth == 0 || probe->targetHeight == 0) {
+        return GST_PAD_PROBE_OK;
+    }
+
+    std::uint32_t sourceWidth  = 0;
+    std::uint32_t sourceHeight = 0;
+    GstCaps*      caps         = gst_pad_get_current_caps(pad);
+    if (caps != nullptr) {
+        GstVideoInfo videoInfo;
+        if (gst_video_info_from_caps(&videoInfo, caps) &&
+            GST_VIDEO_INFO_WIDTH(&videoInfo) > 0 && GST_VIDEO_INFO_HEIGHT(&videoInfo) > 0) {
+            sourceWidth  = static_cast<std::uint32_t>(GST_VIDEO_INFO_WIDTH(&videoInfo));
+            sourceHeight = static_cast<std::uint32_t>(GST_VIDEO_INFO_HEIGHT(&videoInfo));
+        }
+        gst_caps_unref(caps);
+    }
+
+    gint left   = 0;
+    gint right  = 0;
+    gint top    = 0;
+    gint bottom = 0;
+    if (sourceWidth > 0 && sourceHeight > 0) {
+        const gint diffWidth  = static_cast<gint>(sourceWidth) -
+                                static_cast<gint>(probe->targetWidth);
+        const gint diffHeight = static_cast<gint>(sourceHeight) -
+                                static_cast<gint>(probe->targetHeight);
+        left   = diffWidth / 2;
+        right  = diffWidth - left;
+        top    = diffHeight / 2;
+        bottom = diffHeight - top;
+    }
+
+    auto* box = GST_ELEMENT(GST_OBJECT_PARENT(pad));
+    if (box != nullptr) {
+        g_object_set(
+            box, "left", left, "right", right, "top", top, "bottom", bottom, nullptr);
+    }
+    return GST_PAD_PROBE_OK;
+}
+
 VideoBackend::VideoBackend(const BackendContext& context)
     : m_context(context), m_sharedState(std::make_shared<SharedState>()) {
     if (! gst_is_initialized()) gst_init(nullptr, nullptr);
@@ -765,6 +956,9 @@ Result<void> VideoBackend::load(const WallpaperSource& source) {
     m_volume                = 1.0f;
     m_muted                 = false;
     m_speed                 = 1.0f;
+    m_fillMode              = FillMode::ASPECTCROP;
+    m_sourceWidth           = 0;
+    m_sourceHeight          = 0;
 
     std::error_code ec;
     if (m_sourcePath.empty() || ! std::filesystem::exists(m_sourcePath, ec) || ec) {
@@ -852,6 +1046,28 @@ Result<void> VideoBackend::setProperty(std::string_view name, PropertyValue valu
                 appendDiagnostic(
                     DiagnosticSeverity::Warning,
                     "video backend accepted speed property but currently plays at normal rate");
+            }
+            return Result<void>::success();
+        }
+    } else if (name == WE_SCENE_PROPERTY_FILLMODE) {
+        if (const auto* mode = std::get_if<std::int32_t>(&value)) {
+            if (*mode < static_cast<std::int32_t>(FillMode::STRETCH) ||
+                *mode > static_cast<std::int32_t>(FillMode::CENTER)) {
+                return Result<void>::failure(ResultCode::InvalidArgument,
+                                             "video fill mode value is out of range");
+            }
+            if (m_fillMode != static_cast<FillMode>(*mode)) {
+                m_fillMode = static_cast<FillMode>(*mode);
+                if (m_pipeline != nullptr) {
+                    const bool wasStarted = m_started;
+                    destroyPipeline();
+                    if (wasStarted) {
+                        auto pipelineResult = ensurePipeline();
+                        if (! pipelineResult) return pipelineResult;
+                        auto stateResult = applyPlaybackState();
+                        if (! stateResult) return stateResult;
+                    }
+                }
             }
             return Result<void>::success();
         }
@@ -1022,6 +1238,33 @@ Result<void> VideoBackend::createPipeline(PipelineMode mode) {
         targetHeight           = renderInfo.height;
     }
 
+    const bool addBorders =
+        m_fillMode == FillMode::ASPECTFIT || m_fillMode == FillMode::CENTER;
+    const bool cropInput = m_fillMode == FillMode::ASPECTCROP;
+    std::string postproc = "vapostproc name=fillpostproc";
+    if (addBorders) postproc += " add-borders=true";
+    if (cropInput) postproc += " disable-passthrough=true";
+    const std::string centerBox =
+        m_fillMode == FillMode::CENTER ? "videobox name=fillbox ! " : std::string {};
+
+    if (m_sourceWidth == 0 || m_sourceHeight == 0) {
+        (void)ProbeVideoDimensions(uri, m_sourceWidth, m_sourceHeight);
+    }
+    if (m_sourceWidth == 0 || m_sourceHeight == 0) {
+        appendDiagnostic(
+            DiagnosticSeverity::Warning,
+            "video backend could not discover source dimensions; using default scaling");
+    }
+
+    std::string pinnedInputCaps;
+    if (m_sourceWidth > 0 && m_sourceHeight > 0) {
+        // (ANY) keeps hardware memory features (VAMemory/DMABuf) negotiable while
+        // pinning the decoder's native dimensions before fill-mode scaling.
+        pinnedInputCaps = "capsfilter caps=\"video/x-raw(ANY),width=(int)" +
+                          std::to_string(m_sourceWidth) + ",height=(int)" +
+                          std::to_string(m_sourceHeight) + "\" ! ";
+    }
+
     std::string sinkDescription;
     if (mode == PipelineMode::Dmabuf) {
         if (! m_selectedDmabufDrmFormat.has_value()) {
@@ -1032,13 +1275,14 @@ Result<void> VideoBackend::createPipeline(PipelineMode mode) {
                 "DMA-BUF pipeline selected without a negotiated DRM format");
         }
         sinkDescription =
-            "vapostproc "
-            "! capsfilter "
+            pinnedInputCaps + centerBox + postproc +
+            " ! capsfilter "
             "caps=\"video/x-raw(memory:DMABuf),format=(string)DMA_DRM,drm-format=(string)" +
             EscapeGstPropertyString(*m_selectedDmabufDrmFormat);
         if (targetWidth > 0 && targetHeight > 0) {
             sinkDescription += ",width=(int)" + std::to_string(targetWidth) +
-                               ",height=(int)" + std::to_string(targetHeight);
+                               ",height=(int)" + std::to_string(targetHeight) +
+                               ",pixel-aspect-ratio=(fraction)1/1";
         }
         sinkDescription +=
             "\" "
@@ -1046,18 +1290,20 @@ Result<void> VideoBackend::createPipeline(PipelineMode mode) {
             "enable-last-sample=false";
         std::fprintf(stderr,
                      "video-backend[debug]: source=playbin pipeline-mode=dmabuf "
-                     "selected-drm-format=%s target=%ux%u\n",
+                     "selected-drm-format=%s target=%ux%u fill-mode=%d\n",
                      m_selectedDmabufDrmFormat->c_str(),
                      static_cast<unsigned>(targetWidth),
-                     static_cast<unsigned>(targetHeight));
+                     static_cast<unsigned>(targetHeight),
+                     static_cast<int>(m_fillMode));
     } else if (mode == PipelineMode::VaMemoryDmabuf) {
         sinkDescription =
-            "vapostproc "
-            "! capsfilter "
+            pinnedInputCaps + centerBox + postproc +
+            " ! capsfilter "
             "caps=\"video/x-raw(memory:VAMemory),format=(string)BGRA";
         if (targetWidth > 0 && targetHeight > 0) {
             sinkDescription += ",width=(int)" + std::to_string(targetWidth) +
-                               ",height=(int)" + std::to_string(targetHeight);
+                               ",height=(int)" + std::to_string(targetHeight) +
+                               ",pixel-aspect-ratio=(fraction)1/1";
         }
         sinkDescription +=
             "\" "
@@ -1065,15 +1311,29 @@ Result<void> VideoBackend::createPipeline(PipelineMode mode) {
             "enable-last-sample=false";
         std::fprintf(stderr,
                      "video-backend[debug]: source=playbin pipeline-mode=va-memory-dmabuf "
-                     "format=BGRA target=%ux%u\n",
+                     "format=BGRA target=%ux%u fill-mode=%d\n",
                      static_cast<unsigned>(targetWidth),
-                     static_cast<unsigned>(targetHeight));
+                     static_cast<unsigned>(targetHeight),
+                     static_cast<int>(m_fillMode));
     } else {
-        sinkDescription = "videoconvert ! videoscale ";
+        if (m_fillMode == FillMode::ASPECTCROP && targetWidth > 0 && targetHeight > 0) {
+            sinkDescription = pinnedInputCaps + "videoconvert ! aspectratiocrop aspect-ratio=" +
+                              std::to_string(targetWidth) + "/" +
+                              std::to_string(targetHeight) +
+                              " ! videoscale add-borders=false ";
+        } else if (m_fillMode == FillMode::ASPECTFIT) {
+            sinkDescription = pinnedInputCaps + "videoconvert ! videoscale add-borders=true ";
+        } else if (m_fillMode == FillMode::CENTER) {
+            sinkDescription = pinnedInputCaps +
+                              "videoconvert ! videobox name=fillbox ! videoscale add-borders=true ";
+        } else {
+            sinkDescription = pinnedInputCaps + "videoconvert ! videoscale add-borders=false ";
+        }
         if (targetWidth > 0 && targetHeight > 0) {
             sinkDescription += "! video/x-raw,format=(string)BGRA,width=(int)" +
                                std::to_string(targetWidth) + ",height=(int)" +
-                               std::to_string(targetHeight) + " ";
+                               std::to_string(targetHeight) +
+                               ",pixel-aspect-ratio=(fraction)1/1 ";
         } else {
             sinkDescription += "! video/x-raw,format=(string)BGRA ";
         }
@@ -1081,9 +1341,11 @@ Result<void> VideoBackend::createPipeline(PipelineMode mode) {
             "! appsink name=sink sync=true max-buffers=1 drop=true wait-on-eos=false "
             "enable-last-sample=false";
         std::fprintf(stderr,
-                     "video-backend[debug]: source=playbin pipeline-mode=shm target=%ux%u\n",
+                     "video-backend[debug]: source=playbin pipeline-mode=shm target=%ux%u "
+                     "fill-mode=%d\n",
                      static_cast<unsigned>(targetWidth),
-                     static_cast<unsigned>(targetHeight));
+                     static_cast<unsigned>(targetHeight),
+                     static_cast<int>(m_fillMode));
     }
 
     GError*     sinkError = nullptr;
@@ -1108,6 +1370,47 @@ Result<void> VideoBackend::createPipeline(PipelineMode mode) {
         destroyPipeline();
         return Result<void>::failure(ResultCode::InternalError,
                                      "video backend video sink is missing appsink");
+    }
+
+    if ((mode == PipelineMode::Dmabuf || mode == PipelineMode::VaMemoryDmabuf) &&
+        m_fillMode == FillMode::ASPECTCROP) {
+        GstElement* postprocElement =
+            gst_bin_get_by_name(GST_BIN(videoSink), "fillpostproc");
+        if (postprocElement != nullptr) {
+            GstPad* sinkPad = gst_element_get_static_pad(postprocElement, "sink");
+            if (sinkPad != nullptr) {
+                auto* context =
+                    new VideoFillProbeContext { targetWidth, targetHeight };
+                if (gst_pad_add_probe(sinkPad,
+                                      GST_PAD_PROBE_TYPE_BUFFER,
+                                      OnVaFillModeProbe,
+                                      context,
+                                      DestroyVideoFillProbeContext) == 0) {
+                    DestroyVideoFillProbeContext(context);
+                }
+                gst_object_unref(sinkPad);
+            }
+            gst_object_unref(postprocElement);
+        }
+    }
+    if (m_fillMode == FillMode::CENTER) {
+        GstElement* boxElement = gst_bin_get_by_name(GST_BIN(videoSink), "fillbox");
+        if (boxElement != nullptr) {
+            GstPad* sinkPad = gst_element_get_static_pad(boxElement, "sink");
+            if (sinkPad != nullptr) {
+                auto* context =
+                    new VideoFillProbeContext { targetWidth, targetHeight };
+                if (gst_pad_add_probe(sinkPad,
+                                      GST_PAD_PROBE_TYPE_BUFFER,
+                                      OnCenterFillProbe,
+                                      context,
+                                      DestroyVideoFillProbeContext) == 0) {
+                    DestroyVideoFillProbeContext(context);
+                }
+                gst_object_unref(sinkPad);
+            }
+            gst_object_unref(boxElement);
+        }
     }
 
 #if GST_CHECK_VERSION(1, 24, 0)
