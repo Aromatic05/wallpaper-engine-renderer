@@ -746,11 +746,20 @@ gboolean OnAppSinkProposeAllocation(GstAppSink*, GstQuery* query, gpointer) {
 }
 #endif
 
+bool HasGstElementFactory(const char* name) {
+    GstElementFactory* factory = gst_element_factory_find(name);
+    if (factory == nullptr) return false;
+    gst_object_unref(factory);
+    return true;
+}
+
 } // namespace
 
 struct VideoFillProbeContext {
     std::uint32_t targetWidth { 0 };
     std::uint32_t targetHeight { 0 };
+    std::uint32_t appliedSourceWidth { 0 };
+    std::uint32_t appliedSourceHeight { 0 };
 };
 
 void DestroyVideoFillProbeContext(gpointer data) {
@@ -814,7 +823,7 @@ GstPadProbeReturn OnVaFillModeProbe(GstPad*           pad,
 GstPadProbeReturn OnCenterFillProbe(GstPad*           pad,
                                     GstPadProbeInfo* info,
                                     gpointer         user_data) {
-    const auto* probe = static_cast<const VideoFillProbeContext*>(user_data);
+    auto* probe = static_cast<VideoFillProbeContext*>(user_data);
     if (! probe || ! info || (info->type & GST_PAD_PROBE_TYPE_BUFFER) == 0 ||
         probe->targetWidth == 0 || probe->targetHeight == 0) {
         return GST_PAD_PROBE_OK;
@@ -833,25 +842,29 @@ GstPadProbeReturn OnCenterFillProbe(GstPad*           pad,
         gst_caps_unref(caps);
     }
 
-    gint left   = 0;
-    gint right  = 0;
-    gint top    = 0;
-    gint bottom = 0;
-    if (sourceWidth > 0 && sourceHeight > 0) {
-        const gint diffWidth  = static_cast<gint>(sourceWidth) -
-                                static_cast<gint>(probe->targetWidth);
-        const gint diffHeight = static_cast<gint>(sourceHeight) -
-                                static_cast<gint>(probe->targetHeight);
-        left   = diffWidth / 2;
-        right  = diffWidth - left;
-        top    = diffHeight / 2;
-        bottom = diffHeight - top;
+    if (sourceWidth == 0 || sourceHeight == 0) {
+        return GST_PAD_PROBE_OK;
     }
+    if (probe->appliedSourceWidth == sourceWidth &&
+        probe->appliedSourceHeight == sourceHeight) {
+        return GST_PAD_PROBE_OK;
+    }
+
+    const gint diffWidth  = static_cast<gint>(sourceWidth) -
+                            static_cast<gint>(probe->targetWidth);
+    const gint diffHeight = static_cast<gint>(sourceHeight) -
+                            static_cast<gint>(probe->targetHeight);
+    const gint left   = diffWidth / 2;
+    const gint right  = diffWidth - left;
+    const gint top    = diffHeight / 2;
+    const gint bottom = diffHeight - top;
 
     auto* box = GST_ELEMENT(GST_OBJECT_PARENT(pad));
     if (box != nullptr) {
         g_object_set(
             box, "left", left, "right", right, "top", top, "bottom", bottom, nullptr);
+        probe->appliedSourceWidth  = sourceWidth;
+        probe->appliedSourceHeight = sourceHeight;
     }
     return GST_PAD_PROBE_OK;
 }
@@ -1244,8 +1257,14 @@ Result<void> VideoBackend::createPipeline(PipelineMode mode) {
     std::string postproc = "vapostproc name=fillpostproc";
     if (addBorders) postproc += " add-borders=true";
     if (cropInput) postproc += " disable-passthrough=true";
-    const std::string centerBox =
-        m_fillMode == FillMode::CENTER ? "videobox name=fillbox ! " : std::string {};
+    const bool hasVideobox =
+        m_fillMode == FillMode::CENTER && HasGstElementFactory("videobox");
+    if (m_fillMode == FillMode::CENTER && ! hasVideobox) {
+        appendDiagnostic(DiagnosticSeverity::Warning,
+                         "video backend could not find GStreamer videobox plugin; "
+                         "falling back to fit scaling for center fill mode");
+    }
+    const std::string centerBox = hasVideobox ? "videobox name=fillbox ! " : std::string {};
 
     if (m_sourceWidth == 0 || m_sourceHeight == 0) {
         (void)ProbeVideoDimensions(uri, m_sourceWidth, m_sourceHeight);
@@ -1317,15 +1336,24 @@ Result<void> VideoBackend::createPipeline(PipelineMode mode) {
                      static_cast<int>(m_fillMode));
     } else {
         if (m_fillMode == FillMode::ASPECTCROP && targetWidth > 0 && targetHeight > 0) {
-            sinkDescription = pinnedInputCaps + "videoconvert ! aspectratiocrop aspect-ratio=" +
-                              std::to_string(targetWidth) + "/" +
-                              std::to_string(targetHeight) +
-                              " ! videoscale add-borders=false ";
+            if (HasGstElementFactory("aspectratiocrop")) {
+                sinkDescription = pinnedInputCaps + "videoconvert ! aspectratiocrop aspect-ratio=" +
+                                  std::to_string(targetWidth) + "/" +
+                                  std::to_string(targetHeight) +
+                                  " ! videoscale add-borders=false ";
+            } else {
+                appendDiagnostic(DiagnosticSeverity::Warning,
+                                 "video backend could not find GStreamer aspectratiocrop plugin; "
+                                 "falling back to stretch scaling for cover fill mode");
+                sinkDescription = pinnedInputCaps + "videoconvert ! videoscale add-borders=false ";
+            }
         } else if (m_fillMode == FillMode::ASPECTFIT) {
             sinkDescription = pinnedInputCaps + "videoconvert ! videoscale add-borders=true ";
         } else if (m_fillMode == FillMode::CENTER) {
-            sinkDescription = pinnedInputCaps +
-                              "videoconvert ! videobox name=fillbox ! videoscale add-borders=true ";
+            sinkDescription =
+                pinnedInputCaps +
+                (hasVideobox ? "videoconvert ! videobox name=fillbox ! videoscale add-borders=true "
+                             : "videoconvert ! videoscale add-borders=true ");
         } else {
             sinkDescription = pinnedInputCaps + "videoconvert ! videoscale add-borders=false ";
         }
