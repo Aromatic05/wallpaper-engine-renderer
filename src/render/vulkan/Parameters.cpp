@@ -66,6 +66,7 @@ void ReleaseExternalFds(ExImageParameters& image) {
     image.drm_modifier  = ExHandle::INVALID_DRM_MODIFIER;
     image.n_planes      = 0;
     image.premultiplied = false;
+    image.dedicated     = false;
     for (auto& plane : image.planes) plane.fd = -1;
 }
 
@@ -78,9 +79,9 @@ void InvalidateMovedFromExternalState(ExImageParameters& image) {
     image.drm_modifier  = ExHandle::INVALID_DRM_MODIFIER;
     image.n_planes      = 0;
     image.premultiplied = false;
+    image.dedicated     = false;
     for (auto& plane : image.planes) plane.fd = -1;
 }
-
 } // namespace
 
 VmaBufferParameters::VmaBufferParameters()  = default;
@@ -126,6 +127,7 @@ ExImageParameters::ExImageParameters(ExImageParameters&& o) noexcept
       drm_modifier(o.drm_modifier),
       n_planes(o.n_planes),
       premultiplied(o.premultiplied),
+      dedicated(o.dedicated),
       planes(o.planes) {
     InvalidateMovedFromExternalState(o);
 }
@@ -146,6 +148,7 @@ ExImageParameters& ExImageParameters::operator=(ExImageParameters&& o) noexcept 
     drm_modifier  = o.drm_modifier;
     n_planes      = o.n_planes;
     premultiplied = o.premultiplied;
+    dedicated     = o.dedicated;
     planes        = o.planes;
     InvalidateMovedFromExternalState(o);
     return *this;

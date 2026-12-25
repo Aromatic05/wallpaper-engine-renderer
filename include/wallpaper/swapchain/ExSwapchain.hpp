@@ -49,6 +49,9 @@ struct ExHandle {
     uint64_t    drm_modifier { INVALID_DRM_MODIFIER };
     uint32_t    n_planes { 0 };
     bool        premultiplied { false };
+    // True when the exported backing allocation was created as a Vulkan dedicated
+    // allocation; OPAQUE_FD GL importers must declare this before importing the fd.
+    bool        dedicated { false };
     std::array<ExPlane, MAX_PLANES> planes {};
 
     ExHandle() = default;

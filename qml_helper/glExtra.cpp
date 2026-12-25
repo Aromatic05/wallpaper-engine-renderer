@@ -138,6 +138,12 @@ TexTiling GlExtra::tiling() const { return m_tiling; }
 uint GlExtra::genExTexture(ExHandle& handle) {
     uint memobject, tex;
     glCreateMemoryObjectsEXT(1, &memobject);
+    if (handle.dedicated) {
+        const GLint dedicated = GL_TRUE;
+        glMemoryObjectParameterivEXT(
+            memobject, GL_DEDICATED_MEMORY_OBJECT_EXT, &dedicated);
+        CHECK_GL_ERROR_IF_DEBUG()
+    }
     glImportMemoryFdEXT(memobject, handle.size, GL_HANDLE_TYPE_OPAQUE_FD_EXT, handle.fd);
     CHECK_GL_ERROR_IF_DEBUG()
 

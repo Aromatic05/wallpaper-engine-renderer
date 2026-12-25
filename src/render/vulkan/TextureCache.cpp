@@ -455,14 +455,40 @@ std::optional<ExImageParameters> CreateExImage(uint32_t width, uint32_t height, 
 
         VVK_CHECK_ACT(break, device.CreateImage(info, image.handle));
 
-        image.mem_reqs = device.GetImageMemoryRequirements(*image.handle);
+        VkMemoryDedicatedRequirements dedicated_reqs {
+            .sType = VK_STRUCTURE_TYPE_MEMORY_DEDICATED_REQUIREMENTS,
+            .pNext = nullptr,
+        };
+        VkMemoryRequirements2 mem_reqs2 {
+            .sType = VK_STRUCTURE_TYPE_MEMORY_REQUIREMENTS_2,
+            .pNext = &dedicated_reqs,
+        };
+        device.GetImageMemoryRequirements2(*image.handle, mem_reqs2);
+        image.mem_reqs = mem_reqs2.memoryRequirements;
+
+        const bool use_dedicated = dedicated_reqs.requiresDedicatedAllocation ||
+                                   dedicated_reqs.prefersDedicatedAllocation;
+        image.dedicated = export_external_fd && use_dedicated;
+        VkMemoryDedicatedAllocateInfo dedicated_info {
+            .sType  = VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO,
+            .pNext  = nullptr,
+            .image  = *image.handle,
+            .buffer = VK_NULL_HANDLE,
+        };
+        void* alloc_next = nullptr;
+        if (export_external_fd) {
+            ex_mem_info.pNext = use_dedicated ? &dedicated_info : nullptr;
+            alloc_next        = &ex_mem_info;
+        } else if (use_dedicated) {
+            alloc_next = &dedicated_info;
+        }
 
         if (auto opt = AllocateMemory(
                 device,
                 gpu,
                 image.mem_reqs,
                 VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,
-                export_external_fd ? &ex_mem_info : nullptr);
+                alloc_next);
             opt.has_value()) {
             image.mem = std::move(opt.value());
         } else
